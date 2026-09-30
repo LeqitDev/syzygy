@@ -17,6 +17,7 @@
 //! [`syzygy_proto::BUS_NAME`] once it returns.
 
 mod accounts;
+mod bridge;
 mod bus;
 mod catalog;
 mod names;
@@ -76,6 +77,9 @@ pub struct Options {
     pub follow_system: bool,
     /// Where the daemon keeps its own state: which reminders fired.
     pub state: PathBuf,
+    /// How often to look at COSMIC Accounts for changes it did not announce,
+    /// and for tokens to renew.
+    pub bridge_check: Duration,
 }
 
 impl Options {
@@ -102,6 +106,7 @@ impl Options {
             state: dirs::state_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("syzygy"),
+            bridge_check: Duration::from_mins(1),
         }
     }
 }
@@ -184,6 +189,7 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
     };
     exported.await?;
 
+    let worker_for_bridge = worker.clone();
     let follower = tokio::spawn(follow(
         connection.clone(),
         worker,
@@ -207,15 +213,25 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
     } else {
         None
     };
-    let scheduler = tokio::spawn(syncer.schedule(
+    let scheduler = tokio::spawn(Arc::clone(&syncer).schedule(
         options.sync_interval,
         options.sync_after_write,
         system.clone(),
     ));
     let reminding = tokio::spawn(reminders.run(slate_daemon, slate_app, system));
 
+    let cosmic_accounts = names::follow(connection, bridge::COSMIC_ACCOUNTS).await;
+    let bridge = bridge::Bridge::new(
+        connection.clone(),
+        open_accounts(&options).await?,
+        &options,
+        Arc::clone(&syncer),
+        worker_for_bridge,
+    );
+    let bridging = tokio::spawn(bridge.run(cosmic_accounts, options.bridge_check));
+
     Ok(Service {
-        tasks: vec![follower, scheduler, reminding],
+        tasks: vec![follower, scheduler, reminding, bridging],
         stopped,
         _watches: [calendar_watch, contact_watch],
     })

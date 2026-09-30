@@ -95,7 +95,7 @@ impl Accounts {
                 .ok_or_else(|| Error::NotFound(format!("no provider {provider}")))?;
             if found.oauth.is_some() {
                 return Err(Error::InvalidArgument(format!(
-                    "{} signs in with OAuth, which syzygy does not do yet",
+                    "{} signs in with OAuth: add it in COSMIC Accounts, and syzygy links it",
                     found.name
                 )));
             }
@@ -118,6 +118,7 @@ impl Accounts {
 
     /// Replaces an account's password.
     pub fn set_password(&self, id: &str, password: &str) -> Result<(), Error> {
+        refuse_linked(id)?;
         if password.is_empty() {
             return Err(Error::InvalidArgument("an empty password".into()));
         }
@@ -131,41 +132,52 @@ impl Accounts {
 
     /// Turns syncing an account on or off.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), Error> {
+        refuse_linked(id)?;
         self.store().set_enabled(id, enabled).map_err(failed)
     }
 
     /// Removes an account and its secret, and either keeps its collections
     /// as local ones or deletes them.
     pub fn remove(&self, id: &str, keep_copies: bool) -> Result<(), Error> {
+        refuse_linked(id)?;
         let mut store = self.store();
         store.reload().map_err(failed)?;
         let account = store.get(id).cloned().ok_or_else(|| no_account(id))?;
         store.remove(id).map_err(failed)?;
         drop(store);
-
-        for root in &self.roots {
-            for (path, href) in bound_collections(root) {
-                if !account.collections.contains_key(&href) {
-                    continue;
-                }
-                let done = if keep_copies {
-                    // The binding stays in the sidecar; the marker stops
-                    // anything from queueing, and what is queued already
-                    // has no account left to push it.
-                    cosmic_pim_caldav::mark_local_only(&path)
-                } else {
-                    std::fs::remove_dir_all(&path)
-                };
-                if let Err(error) = done {
-                    tracing::warn!(path = %path.display(), %error, "cannot let go of a collection");
-                }
-            }
-        }
+        release_collections(&self.roots, &account, keep_copies);
         Ok(())
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, AccountStore> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Lets go of the collections a removed account was bound to: keeps them as
+/// local ones, or deletes them.
+pub fn release_collections(
+    roots: &[PathBuf],
+    account: &cosmic_pim_accounts::Account,
+    keep_copies: bool,
+) {
+    for root in roots {
+        for (path, href) in bound_collections(root) {
+            if !account.collections.contains_key(&href) {
+                continue;
+            }
+            let done = if keep_copies {
+                // The binding stays in the sidecar; the marker stops
+                // anything from queueing, and what is queued already has no
+                // account left to push it.
+                cosmic_pim_caldav::mark_local_only(&path)
+            } else {
+                std::fs::remove_dir_all(&path)
+            };
+            if let Err(error) = done {
+                tracing::warn!(path = %path.display(), %error, "cannot let go of a collection");
+            }
+        }
     }
 }
 
@@ -214,7 +226,22 @@ fn wire_account(account: &cosmic_pim_accounts::Account) -> Account {
             AuthKind::Password
         },
         enabled: account.enabled,
+        managed_by: if crate::bridge::is_linked(&account.id) {
+            crate::bridge::COSMIC_ACCOUNTS.to_owned()
+        } else {
+            String::new()
+        },
     }
+}
+
+/// Linked accounts are COSMIC Accounts' to change.
+fn refuse_linked(id: &str) -> Result<(), Error> {
+    if crate::bridge::is_linked(id) {
+        return Err(Error::ReadOnly(format!(
+            "{id} comes from COSMIC Accounts; change or remove it there"
+        )));
+    }
+    Ok(())
 }
 
 fn failed(error: cosmic_pim_accounts::Error) -> Error {

@@ -198,6 +198,10 @@ pub struct Account {
     pub auth: AuthKind,
     /// Whether it is synced.
     pub enabled: bool,
+    /// The bus name of the service it comes from, where it is changed and
+    /// removed (COSMIC Accounts, `dev.edfloreshz.Accounts`), or empty for an
+    /// account made here.
+    pub managed_by: String,
 }
 
 /// A service an account can be made for, from cosmic-pim's provider

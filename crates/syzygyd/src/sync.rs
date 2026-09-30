@@ -139,6 +139,20 @@ impl Syncer {
         lock(&self.statuses).values().cloned().collect()
     }
 
+    /// Records a problem with an account found outside a pass, such as
+    /// COSMIC Accounts refusing it a token.
+    pub fn note(&self, account: &str, error: &str) {
+        tracing::warn!(account, error, "account problem");
+        let mut known = lock(&self.statuses);
+        let status = known
+            .entry(account.to_owned())
+            .or_insert_with(|| AccountStatus {
+                account: account.to_owned(),
+                ..AccountStatus::default()
+            });
+        error.clone_into(&mut status.error);
+    }
+
     /// Drops what is known about an account that is gone.
     pub fn forget(&self, account: &str) {
         lock(&self.statuses).remove(account);
