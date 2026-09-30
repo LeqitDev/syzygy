@@ -403,6 +403,10 @@ impl Client {
 
     /// Every change from now on, from `syzygyd` or anything else that
     /// writes the files, as one stream.
+    ///
+    /// Changes of one kind arrive in the order they happened; changes of
+    /// different kinds need not. An `Items` change can come before the
+    /// `Synced` of the pass that caused it.
     pub async fn changes(&self) -> Result<Pin<Box<dyn Stream<Item = Change> + Send>>, Error> {
         let collections = self
             .collections

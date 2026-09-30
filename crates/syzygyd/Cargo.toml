@@ -23,6 +23,8 @@ tracing-subscriber.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
+# To play a CalDAV and CardDAV client against Radicale.
+reqwest = { version = "0.13", default-features = false }
 syzygy-client = { workspace = true, features = ["model"] }
 tempfile.workspace = true
 

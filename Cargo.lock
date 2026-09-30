@@ -2373,6 +2373,7 @@ dependencies = [
  "cosmic-pim-core",
  "cosmic-pim-sync",
  "futures-util",
+ "reqwest",
  "syzygy-client",
  "syzygy-proto",
  "tempfile",

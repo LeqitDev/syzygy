@@ -1,11 +1,17 @@
 # The systemd user unit the D-Bus service file hands activation to;
-# @libexecdir@ is filled in at install time. It starts on demand, so it has
-# no [Install] section; that changes once it syncs and fires reminders.
+# @libexecdir@ is filled in at install time. It starts with the graphical
+# session, so accounts sync and changes are followed with no app open, and
+# on demand if something asks before then.
 [Unit]
 Description=syzygy, the shared calendar, task and contact service
+PartOf=graphical-session.target
+After=graphical-session.target
 
 [Service]
 Type=dbus
 BusName=io.github.leqitdev.Syzygy
 ExecStart=@libexecdir@/syzygyd
 Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

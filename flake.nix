@@ -49,8 +49,9 @@
           # reqwest's native-tls, under cosmic-pim's CalDAV client.
           nativeBuildInputs = [ pkgs.pkg-config ];
           buildInputs = [ pkgs.openssl ];
-          # The daemon's tests each run a private dbus-daemon.
-          nativeCheckInputs = [ pkgs.dbus ];
+          # The daemon's tests each run a private dbus-daemon, and the sync
+          # tests a Radicale.
+          nativeCheckInputs = [ pkgs.dbus pkgs.radicale ];
 
           # The daemon goes to libexec, since only the bus starts it, with the
           # files that let the session bus do so. syzygyctl stays in bin.

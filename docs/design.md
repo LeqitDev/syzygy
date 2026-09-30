@@ -278,20 +278,80 @@ What changed from the plan:
 
 ### Phase 3: accounts and the sync owner
 
-- [ ] Deleting a collection: locally for a local one, and on the server and in the
-      account's bindings for a synced one
-- [ ] `Accounts1`: List, AddPassword (with discovery), Remove, SetEnabled. Credentials
-      never leave the daemon.
-- [ ] `Sync1`: SyncNow, per-account state, a Finished signal, conflicts with
-      take-remote and keep-local
-- [ ] Scheduler:
-  - a five-minute tick, and a debounced pass after local writes;
-  - network up (NetworkManager), resume (login1) and the feed sweep;
-  - a lock across the whole pass, and `AccountStore::reload` before each pass.
-- [ ] Coexistence with slate-daemon, decided when the phase starts. The default: defer
-      to it while it owns `com.magnetaros.Slate.Reminders`, and propose a suite-wide
-      sync-owner name upstream.
-- [ ] **Gate:** a NixOS VM test with Radicale covering both directions and a conflict
+- [x] **`Accounts1`:** `List`, `Providers`, `AddPassword`, `SetPassword`, `SetEnabled`,
+      `Remove(id, keep_copies)` and a `Changed` signal.
+  - Accounts are cosmic-pim's own: `accounts.toml`, with secrets in the keyring under
+    cosmic-pim's service name, or in its encrypted fallback. Slate, Circle and Envelope
+    share them, and credentials never cross the bus.
+  - `AddPassword` syncs the new account before it answers, and drops it again if that
+    first pass fails. OAuth providers are refused until Phase 5.
+- [x] **`Sync1`:**
+  - `Sync(account)` waits for its pass, and `Status` reports each account's last one.
+  - `Conflicts`, `KeepLocal(…, merged)` and `TakeRemote` settle conflicts.
+  - The `Owner` and `Syncing` properties, and a `Finished(statuses)` signal.
+- [x] **The scheduler** (`crates/syzygyd/src/sync.rs`) runs passes one at a time,
+      through cosmic-pim-sync:
+  - every five minutes, and once at start;
+  - ten seconds after a write that queued an upload;
+  - when NetworkManager reports `CONNECTED_GLOBAL`, and on resume (logind's
+    `PrepareForSleep(false)`);
+  - and when asked.
+
+  The account store is reloaded before each pass, and a full pass also refreshes the
+  ICS feeds that are due.
+- [x] **Coexistence with Slate's daemon: defer to it** (the user's choice, 2026-09-30).
+      While `com.magnetaros.Slate.Reminders` has an owner, `syzygyd` runs no passes of
+      its own, and `Sync` goes to Slate's `Background.Sync`. When the name goes,
+      `syzygyd` takes over and says so in `Owner`. A suite-wide sync-owner name is still
+      to be proposed upstream.
+- [x] **Collections:** `Delete(kind, id)` deletes a local collection or a feed, and
+      refuses one bound to an account. `Subscribe(name, url, color)` adds an ICS feed,
+      fetched once before the call answers; a feed that cannot be fetched is not kept.
+      `List` says which account a collection belongs to, and whether it is a feed.
+- [x] **Session start:** the unit starts with `graphical-session.target`
+      (`services.syzygy.startWithSession`), so sync runs with no app open.
+- [x] **Client and CLI:** typed calls, and `changes()` also yields `Accounts`, `Synced`
+      and `SyncOwner`. `syzygyctl` gains `accounts`, `providers`, `add-account`,
+      `rm-account`, `sync`, `conflicts`, `resolve`, `subscribe` and `rm-collection`.
+- [x] **Gate,** part one: `crates/syzygyd/tests/sync.rs`, against a real Radicale
+      started for each test.
+  - [x] An added account is listed, its calendar and address book are bound, and the
+        server's event and card are there.
+  - [x] An account that cannot be reached is not kept.
+  - [x] Both directions:
+    - a server-side change arrives with a pass and is announced;
+    - a local write triggers its own pass and reaches the server;
+    - a local removal deletes on the server.
+  - [x] A conflict on the same property is listed with both texts. Keeping the local
+        side pushes it, and taking the remote side writes the server's text here.
+  - [x] Collections bound to an account cannot be deleted here; local ones can.
+  - [x] Removing an account keeps its collections as local ones, or deletes them.
+        Nothing on the server is touched.
+  - [x] Feeds are subscribed, fetched, listed read-only and unsubscribed. A feed that
+        cannot be fetched is refused.
+  - [x] With a stand-in for Slate's daemon on the bus, `Owner` names it and `Sync` goes
+        to it. When it leaves, `syzygyd` takes over.
+- [x] **Gate,** part two: in `nix/activation-test.nix`, an account on a Radicale in the
+      VM is added with `syzygyctl`, and its event shows in `agenda`. With no Secret
+      Service in the VM, the password lands in cosmic-pim's encrypted fallback, not in
+      the clear.
+
+What changed from the plan:
+
+- **The sync gate runs mostly in `cargo test`,** against a real Radicale started per
+  test, rather than only in a VM. It is faster and covers more cases. The VM test
+  covers what only a real session shows: activation, the keyring fallback, and
+  `syzygyctl`.
+- **Deleting a synced collection is refused, not done on the server.** cosmic-pim can
+  create a calendar on a server (`mkcalendar`) but not delete one, and deleting only
+  the local copy would be undone by the next pass.
+- **Statuses of passes that Slate's daemon ran carry no counts.** Its `Sync` answers
+  with lines of text meant for people, so those statuses record only who synced, and
+  when.
+- **Signals of different kinds reach a client in no particular order.** Each kind is a
+  separate match rule, so, for example, `ItemsChanged` can arrive before the
+  `Finished` of the pass that caused it. The client docs say so, and the tests pick a
+  pass out by what it did.
 
 ### Phase 4: reminders
 

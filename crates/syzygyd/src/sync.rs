@@ -247,8 +247,12 @@ impl Syncer {
         Ok(statuses)
     }
 
-    /// Records statuses and says a pass is over.
+    /// Records statuses and says a pass is over; a pass with no account in
+    /// it, as at start with none set up, is not worth a signal.
     async fn finished(&self, statuses: &[AccountStatus]) {
+        if statuses.is_empty() {
+            return;
+        }
         {
             let mut known = lock(&self.statuses);
             for status in statuses {

@@ -1,17 +1,27 @@
-# A NixOS VM with the module enabled: a user's first call to
-# io.github.leqitdev.Syzygy has to reach syzygyd through the session bus and
-# the systemd user unit, which the cargo tests cannot show, since they run the
-# daemon in-process on a bus of their own.
+# A NixOS VM with the module enabled. What the cargo tests cannot show, since
+# they run the daemon in-process on a bus of their own:
+# - a user's first call to io.github.leqitdev.Syzygy reaches syzygyd through
+#   the session bus and the systemd user unit;
+# - an account added with syzygyctl syncs from a Radicale on the machine,
+#   with its password in cosmic-pim's encrypted fallback, since the VM runs
+#   no Secret Service.
 self:
 { pkgs, ... }:
 
 let
-  launch = pkgs.writeText "launch.ics" (
-    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n"
-    + "BEGIN:VEVENT\r\nUID:launch\r\nDTSTAMP:20261001T000000Z\r\n"
-    + "DTSTART:20261005T090000Z\r\nDTEND:20261005T100000Z\r\n"
-    + "SUMMARY:Launch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-  );
+  crlf = lines: builtins.concatStringsSep "" (map (line: line + "\r\n") lines);
+  launch = pkgs.writeText "launch.ics" (crlf [
+    "BEGIN:VCALENDAR" "VERSION:2.0" "PRODID:-//test//EN"
+    "BEGIN:VEVENT" "UID:launch" "DTSTAMP:20261001T000000Z"
+    "DTSTART:20261005T090000Z" "DTEND:20261005T100000Z" "SUMMARY:Launch"
+    "END:VEVENT" "END:VCALENDAR"
+  ]);
+  standup = pkgs.writeText "standup.ics" (crlf [
+    "BEGIN:VCALENDAR" "VERSION:2.0" "PRODID:-//test//EN"
+    "BEGIN:VEVENT" "UID:standup" "DTSTAMP:20261001T000000Z"
+    "DTSTART:20261006T080000Z" "DTEND:20261006T081500Z" "SUMMARY:Standup on the server"
+    "END:VEVENT" "END:VCALENDAR"
+  ]);
 in
 {
   name = "syzygy-activation";
@@ -19,6 +29,14 @@ in
   nodes.machine = {
     imports = [ self.nixosModules.default ];
     services.syzygy.enable = true;
+    services.radicale = {
+      enable = true;
+      settings = {
+        server.hosts = [ "127.0.0.1:5232" ];
+        auth.type = "none";
+      };
+    };
+    environment.systemPackages = [ pkgs.curl ];
     users.users.alice = {
       isNormalUser = true;
       uid = 1000;
@@ -39,7 +57,7 @@ in
         " && cp ${launch} ~/.local/share/calendars/personal/launch.ics"
     ))
 
-    # Nothing runs until someone asks.
+    # Nothing runs until someone asks: there is no graphical session here.
     machine.fail(as_alice.format("systemctl --user is-active syzygyd.service"))
     reply = machine.succeed(as_alice.format(
         "busctl --user call io.github.leqitdev.Syzygy /io/github/leqitdev/Syzygy "
@@ -55,5 +73,26 @@ in
     assert "launch\tLaunch" in agenda, repr(agenda)
     item = machine.succeed(as_alice.format("syzygyctl item calendar personal launch"))
     assert item == open("${launch}", newline="").read(), repr(item)
+
+    # An account on the machine's Radicale, with an event already there.
+    machine.wait_for_open_port(5232)
+    machine.succeed("curl -sf -u alice:x -X MKCALENDAR http://127.0.0.1:5232/alice/work/")
+    machine.succeed(
+        "curl -sf -u alice:x -X PUT -H 'Content-Type: text/calendar' "
+        "--data-binary @${standup} http://127.0.0.1:5232/alice/work/standup.ics"
+    )
+    account = machine.succeed(as_alice.format(
+        "echo secret | syzygyctl add-account --url http://127.0.0.1:5232/ alice"
+    )).strip()
+    assert account, "no account id"
+    accounts = machine.succeed(as_alice.format("syzygyctl accounts"))
+    assert account in accounts, accounts
+    agenda = machine.succeed(as_alice.format(
+        "syzygyctl agenda --from 2026-10-01 --to 2026-10-10"
+    ))
+    assert "standup\tStandup on the server" in agenda, repr(agenda)
+    # The password went to cosmic-pim's encrypted fallback, not in the clear.
+    machine.succeed(as_alice.format("test -s ~/.local/share/cosmic-pim/secrets.enc.json"))
+    machine.fail(as_alice.format("grep -rq secret ~/.config/cosmic-pim"))
   '';
 }

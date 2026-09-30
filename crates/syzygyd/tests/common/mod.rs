@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 pub mod fixtures;
+pub mod servers;
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -163,7 +164,7 @@ pub struct Harness {
     pub data: Data,
     _service: syzygyd::Service,
     _server: Connection,
-    _bus: PrivateBus,
+    bus: PrivateBus,
 }
 
 impl Harness {
@@ -181,12 +182,31 @@ impl Harness {
             data,
             _service: service,
             _server: server,
-            _bus: bus,
+            bus,
         }
+    }
+
+    /// Another connection to the bus the daemon is on.
+    pub async fn connect(&self) -> Connection {
+        self.bus.connect().await
     }
 }
 
 pub type Changes = Pin<Box<dyn Stream<Item = Change> + Send>>;
+
+/// The next change that `wanted` accepts, skipping others.
+pub async fn next_matching(changes: &mut Changes, wanted: impl Fn(&Change) -> bool) -> Change {
+    let deadline = tokio::time::Instant::now() + ANNOUNCED_WITHIN;
+    loop {
+        let change = tokio::time::timeout_at(deadline, changes.next())
+            .await
+            .expect("no such change was announced in time")
+            .expect("the change stream ended");
+        if wanted(&change) {
+            return change;
+        }
+    }
+}
 
 /// The next change, or a panic if none comes in time.
 pub async fn next_change(changes: &mut Changes) -> Change {
