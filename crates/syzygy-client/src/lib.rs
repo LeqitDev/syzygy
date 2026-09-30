@@ -167,11 +167,21 @@ impl Client {
                         removed: args.removed,
                     })
                 });
+        // zbus's property stream starts with the value the property has, and
+        // may repeat it; only a different zone is a change.
+        let mut zone = self.calendar.timezone().await?;
         let timezone = self
             .calendar
             .receive_timezone_changed()
             .await
-            .filter_map(|change| async move { change.get().await.ok().map(Change::Timezone) });
+            .filter_map(|change| async move { change.get().await.ok() })
+            .filter_map(move |value| {
+                let changed = value != zone;
+                if changed {
+                    zone.clone_from(&value);
+                }
+                std::future::ready(changed.then_some(Change::Timezone(value)))
+            });
         Ok(Box::pin(futures_util::stream::select(
             collections,
             futures_util::stream::select(items, timezone),
@@ -292,7 +302,7 @@ pub struct Todo {
     pub percent_complete: u8,
     /// The UID of the task this one is a subtask of.
     pub parent: Option<String>,
-    /// Categories, in the order the task lists them.
+    /// Categories, sorted, each once.
     pub categories: Vec<String>,
 }
 

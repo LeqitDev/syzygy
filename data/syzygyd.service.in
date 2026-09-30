@@ -1,0 +1,11 @@
+# The systemd user unit the D-Bus service file hands activation to;
+# @libexecdir@ is filled in at install time. It starts on demand, so it has
+# no [Install] section; that changes once it syncs and fires reminders.
+[Unit]
+Description=syzygy, the shared calendar, task and contact service
+
+[Service]
+Type=dbus
+BusName=io.github.leqitdev.Syzygy
+ExecStart=@libexecdir@/syzygyd
+Restart=on-failure

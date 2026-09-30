@@ -85,9 +85,9 @@ COSMIC is the only target desktop.
 7. **Interfaces are versioned by suffix** (`…Calendar1`). A breaking change is a new
    interface name exported alongside the old one, never a changed signature. This is
    cosmic-pim's own rule for D-Bus.
-8. **Bus name and app ID:** `$ID` is the reverse-DNS form of a domain the author owns,
-   `<reversed domain>.Syzygy`. The object path is `$ID` with the dots turned into slashes.
-   The domain is to be filled in before Phase 1; renaming later is a data migration.
+8. **Bus name and app ID:** `io.github.leqitdev.Syzygy`, from the author's GitHub
+   account, with object path `/io/github/leqitdev/Syzygy`. Renaming it later would be
+   a data migration.
 9. **License:** `syzygy-proto` and `syzygy-client` are MPL-2.0, like cosmic-pim's crates,
    so any app can link them. `syzygyd` and `syzygyctl` are GPL-3.0-or-later.
    - Every file carries an SPDX header, and the texts are in `LICENSES/`.
@@ -96,7 +96,7 @@ COSMIC is the only target desktop.
 ## Architecture
 
 ```
-apps · applets · Flatpaks ──(syzygy-client, or any D-Bus library)──► $ID
+apps · applets · Flatpaks ──(syzygy-client, or any D-Bus library)──► io.github.leqitdev.Syzygy
 syzygyd (tokio + zbus)
  ├─ bus layer      Collections1 · Calendar1 · Tasks1 · Contacts1   (phases 1–2)
  │                 Accounts1 · Sync1 (phase 3) · Reminders1 (phase 4)
@@ -116,7 +116,8 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
 - **Event ranges come from `Store::occurrences`,** which is index-backed, with
   recurrences expanded and overrides merged.
 - **Timezone changes:** `Store` reads the local timezone once when it opens, so the
-  worker re-opens it when `org.freedesktop.timedate1` reports a new one.
+  worker compares it with the system zone once a minute and re-opens the store when
+  they differ; see Phase 1 for why this polls.
 
 ## Workspace
 
@@ -127,7 +128,7 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
 | `crates/syzygyd` | The daemon: lib + main, so tests can drive it in-process |
 | `crates/syzygyctl` | Command-line client for looking and watching |
 | `external/cosmic-pim` | The submodule |
-| `data/`, `nix/` | D-Bus service file, systemd user unit, NixOS module and VM tests (Phase 1) |
+| `data/`, `nix/` | D-Bus service file, systemd user unit, NixOS module and VM test |
 
 ## Phases
 
@@ -137,34 +138,75 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
 - [x] Workspace, toolchain file, crate skeletons, license texts
 - [x] Flake: rust-overlay toolchain, submodules, dev shell, package, toolchain-pin check
 - [x] This note and the README
-- [ ] The domain for `$ID`
+- [x] The bus ID: `io.github.leqitdev.Syzygy`
 
 ### Phase 1: read service and change signals
 
-- [ ] `syzygy-proto`, on `/$ID_PATH`:
-  - `Collections1`:
-    - `List() → a(id, kind, name, color, read_only, account_id)`
+- [x] `syzygy-proto` puts four interfaces on `/io/github/leqitdev/Syzygy`:
+  - **`Collections1`:**
+    - `List() → a(kind, id, name, color, read_only)`
     - signal `Changed()`
-    - signal `ItemsChanged(s collection, as added, as modified, as removed)`
-  - `Calendar1`:
-    - `Occurrences(s from_date, s to_date, as collections) → a(collection, uid,
-      recurrence_id, all_day, start, end, summary, location)`
-    - `Get(s collection, s uid) → (s ics, s revision)`
-  - `Tasks1`: `List(as collections)`, `Get`
-  - `Contacts1`: `List(as books)`, `Search(s needle)`, `Get`
-  - Dates are ISO 8601 strings, and an empty collection list means all.
-- [ ] `syzygyd`: the store worker and Catalog, watchers on both roots, the timedate1
-      follow, the name claim, bus activation and logging
-- [ ] `syzygy-client`: `Client::connect()`, typed calls, `changes()` as a stream
-- [ ] `syzygyctl`: collections, agenda, todos, contacts, get, watch
-- [ ] D-Bus service file, systemd user unit, NixOS module
-- [ ] **Gate:** tests on a private bus with temporary XDG directories, covering:
-  - [ ] items come back byte-identical from `Get`;
-  - [ ] a recurring event with an override expands correctly across a DST change;
-  - [ ] a second process writing through cosmic-pim directly, as Slate does, produces
-        exactly the expected `ItemsChanged`;
-  - [ ] a timezone change re-reads occurrences;
-  - [ ] a NixOS VM test shows the bus starting `syzygyd` on the first call.
+    - signal `ItemsChanged(s kind, s collection, a(s kind, s uid) added, …modified,
+      …removed)`
+  - **`Calendar1`:**
+    - `Occurrences(s from, s to, as calendars) → a(calendar, uid, recurrence_id,
+      all_day, start, end, summary, location)`
+    - `Get(s calendar, s uid) → (s text, s revision)`
+    - property `Timezone`
+  - **`Tasks1`:** `List(as calendars)`, and `Get`, which is the same as `Calendar1.Get`.
+  - **`Contacts1`:** `List(as books)`, which includes groups; `Search(s needle,
+    as books)`, which leaves them out, as cosmic-pim's search does; and `Get`.
+
+  Wire conventions:
+  - dates and times are ISO 8601 strings;
+  - optional values are empty strings;
+  - an empty collection list means all.
+- [x] `syzygyd`:
+  - the store worker and the catalog;
+  - cosmic-pim's watcher on both roots;
+  - a check of the timezone once a minute;
+  - the name claim, never queued, and logging through `SYZYGY_LOG`.
+- [x] `syzygy-client`:
+  - `Client::connect()`;
+  - typed calls (`When` is a date, a zoned time or a floating time);
+  - `changes()` as one stream;
+  - an `ItemModel` behind the `model` feature.
+- [x] `syzygyctl`: `collections`, `agenda`, `todos`, `contacts`, `item`, `watch`
+- [x] D-Bus service file, systemd user unit (`Type=dbus`, on demand), NixOS module
+- [x] **Gate:** `crates/syzygyd/tests/read.rs` on a private bus with temporary
+      directories:
+  - [x] items come back byte-identical from `Get`, including a folded line, an X-
+        property, a VTIMEZONE, a grouped vCard line and a photo;
+  - [x] a weekly series with an override expands correctly across the end of summer
+        time in Berlin. The instants are compared, so the result does not depend on the
+        zone the tests run in;
+  - [x] writes through cosmic-pim's `Store` and `ContactStore` from outside the daemon,
+        as Slate and Circle make them, produce exactly one matching `ItemsChanged`
+        each: an added, a modified and a removed event, then an added contact. A new
+        calendar produces `Changed`;
+  - [x] hand edits are announced, and a file that only had its timestamp touched is
+        not;
+  - [x] unknown collections and items answer `NotFound`, and bad or overlong date
+        ranges answer `InvalidArgument`;
+  - [x] `nix/activation-test.nix`: in a VM, the first `busctl --user call` starts
+        `syzygyd` through the unit, and `syzygyctl` reads an event back.
+
+What changed from the plan:
+
+- **Kinds in the signals.** Collection ids are directory names under two roots, so a
+  calendar and an address book can both be `personal`. Signals therefore carry the
+  collection's kind, and each item carries its own kind (event, todo, contact).
+- **Collections carry no account yet.** They get one in Phase 3, when there are
+  accounts to name.
+- **The timezone is polled, not followed through timedate1.** cosmic-pim reads the zone
+  through jiff, which caches it for five minutes and cannot be told to forget it. A
+  timedate1 signal could not make `Store::open` see the new zone any sooner, so the
+  worker compares zones once a minute and re-opens the store when they differ.
+  - The re-open cannot be tested end to end: a process cannot change its own system
+    timezone. The test checks that `Timezone` is the zone cosmic-pim reads.
+  - A zone passed to the store explicitly (a `Store::open` that takes it) would make
+    the re-open immediate and testable. It is a candidate for upstream.
+- **Categories come sorted and de-duplicated,** because cosmic-pim parses them that way.
 
 ### Phase 2: writes
 
@@ -213,7 +255,7 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
 
 ### Phase 6: consumers and packaging
 
-- [ ] A Flatpak sample app with nothing but `--talk-name=$ID`
+- [ ] A Flatpak sample app with nothing but `--talk-name=io.github.leqitdev.Syzygy`
 - [ ] An agenda in the COSMIC time applet
 - [ ] A pop-launcher plugin
 - [ ] NixOS module options

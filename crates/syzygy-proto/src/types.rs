@@ -124,7 +124,7 @@ pub struct TodoSummary {
     pub percent_complete: u8,
     /// The UID of the task this one is a subtask of, or empty.
     pub parent: String,
-    /// Categories, in the order the task lists them.
+    /// Categories, sorted, each once.
     pub categories: Vec<String>,
 }
 

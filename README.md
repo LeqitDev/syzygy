@@ -15,8 +15,10 @@ readable by khal, khard and the Slate and Circle apps alike.
 
 ## Status
 
-Phase 0: the workspace builds against cosmic-pim, but the daemon serves nothing
-yet. The design and the phased plan are in [`docs/design.md`](docs/design.md).
+Phase 1 is done: `syzygyd` serves calendars, tasks and contacts read-only on
+`io.github.leqitdev.Syzygy`, and announces every change to them, whoever made it.
+Writes come in Phase 2. The design and the phased plan are in
+[`docs/design.md`](docs/design.md).
 
 ## Building
 

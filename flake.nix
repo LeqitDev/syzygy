@@ -40,6 +40,7 @@
               ./Cargo.toml
               ./Cargo.lock
               ./crates
+              ./data
               ./external/cosmic-pim
             ];
           };
@@ -50,6 +51,18 @@
           buildInputs = [ pkgs.openssl ];
           # The daemon's tests each run a private dbus-daemon.
           nativeCheckInputs = [ pkgs.dbus ];
+
+          # The daemon goes to libexec, since only the bus starts it, with the
+          # files that let the session bus do so. syzygyctl stays in bin.
+          postInstall = ''
+            mkdir -p $out/libexec $out/share/dbus-1/services $out/lib/systemd/user
+            mv $out/bin/syzygyd $out/libexec/syzygyd
+            substitute data/io.github.leqitdev.Syzygy.service.in \
+              $out/share/dbus-1/services/io.github.leqitdev.Syzygy.service \
+              --subst-var-by libexecdir $out/libexec
+            substitute data/syzygyd.service.in $out/lib/systemd/user/syzygyd.service \
+              --subst-var-by libexecdir $out/libexec
+          '';
 
           meta = {
             description = "The shared calendar, task and contact service for COSMIC";
@@ -102,6 +115,11 @@
 
         checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           inherit syzygy toolchain-pin;
+          nixos-activation = pkgs.testers.runNixOSTest (import ./nix/activation-test.nix self);
         };
-      });
+      })
+    // {
+      # services.syzygy.enable = true; see nix/module.nix.
+      nixosModules.default = import ./nix/module.nix self;
+    };
 }

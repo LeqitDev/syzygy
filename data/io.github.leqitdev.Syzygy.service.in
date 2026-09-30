@@ -1,0 +1,6 @@
+# The session bus starts syzygyd on the first call to its name, through the
+# systemd user unit; @libexecdir@ is filled in at install time.
+[D-BUS Service]
+Name=io.github.leqitdev.Syzygy
+Exec=@libexecdir@/syzygyd
+SystemdService=syzygyd.service
