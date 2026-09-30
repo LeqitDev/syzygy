@@ -15,9 +15,11 @@ readable by khal, khard and the Slate and Circle apps alike.
 
 ## Status
 
-Phase 1 is done: `syzygyd` serves calendars, tasks and contacts read-only on
-`io.github.leqitdev.Syzygy`, and announces every change to them, whoever made it.
-Writes come in Phase 2. The design and the phased plan are in
+Phase 2 is done: `syzygyd` serves calendars, tasks and contacts on
+`io.github.leqitdev.Syzygy`, reads and writes, and announces every change to
+them, whoever made it. Writes are checked against the revision a client read,
+and queued for upload in collections bound to a server. Syncing them is
+Phase 3. The design and the phased plan are in
 [`docs/design.md`](docs/design.md).
 
 ## Building

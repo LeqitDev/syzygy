@@ -24,6 +24,7 @@ syzygy-proto = { path = "crates/syzygy-proto", version = "0.1.0" }
 # patch section builds them from the submodule instead. Mail is Envelope's, so
 # the sync crate goes without its default `mail` feature and the stack it pulls.
 cosmic-pim-accounts = "2"
+cosmic-pim-caldav = "2"
 cosmic-pim-core = "2"
 cosmic-pim-sync = { version = "2", default-features = false }
 # The versions cosmic-pim already pulls in, so there is one of each.

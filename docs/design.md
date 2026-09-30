@@ -49,7 +49,8 @@ COSMIC is the only target desktop.
 ## Decisions
 
 1. **cosmic-pim is a git submodule** at `external/cosmic-pim`, pinned to one commit
-   (currently `fb3501e`, 2026-09-30, its 2.0.0 line).
+   (currently `fb3501e`, 2026-09-30, its 2.0.0 line). It is cloned from the fork at
+   `github.com/LeqitDev/cosmic-pim`, with upstream as a second remote.
    - Our crates declare the crates.io releases (`cosmic-pim-* = "2"`), and
      `[patch.crates-io]` builds them from the submodule. `syzygy-client` stays
      publishable, and dropping the submodule later is a one-line change.
@@ -210,23 +211,75 @@ What changed from the plan:
 
 ### Phase 2: writes
 
-- [ ] `Put(collection, text, if_revision) → (uid, revision)` and
-      `Remove(collection, uid, if_revision)` on `Calendar1`, `Tasks1` and `Contacts1`.
-      They save through cosmic-pim's store, inside `save_and_queue` for collections
-      bound to an account.
-- [ ] Revision check under the collection lock, answering `Conflict`. Upstream's
-      `Store::save` is unguarded; patch it to use `write_event_if_unchanged`, and send
-      that upstream.
-- [ ] Series operations: exclude an occurrence, truncate, split, delete an override
-- [ ] Collections: create, rename, recolor. Delete needs an upstream addition first.
-- [ ] **Gate:**
-  - [ ] a write reaches the file, plus a writeback entry for a bound collection;
-  - [ ] a concurrent writer is answered with `Conflict`;
-  - [ ] unmodelled lines survive byte for byte;
-  - [ ] one write produces one `ItemsChanged`.
+- [x] **Item writes.** `Put(collection, uid, text, if_revision) → revision` and
+      `Remove(collection, uid, if_revision)` on `Calendar1`, `Contacts1`, and `Tasks1`,
+      where they are the same calls as on `Calendar1`.
+  - An empty `if_revision` creates the item.
+  - `Remove` always names a revision.
+  - Summaries and occurrences carry their file's revision, so a client can write
+    straight from a listing.
+- [x] **Guarded writes, queued for sync, announced once.** Every write runs inside
+      cosmic-pim-sync's `save_and_queue`, under the lock its sync passes take. In there
+      it:
+  1. re-reads the file, stat first and then the bytes;
+  2. checks the revision;
+  3. writes through cosmic-pim's guarded `atomic::write`.
+
+  For a bound collection the upload or deletion is queued in the same step. The daemon
+  rescans before and after and announces what the write changed, before it answers.
+- [x] **Series edits** on `Calendar1`, through cosmic-pim's `Store`: `ExcludeOccurrence`,
+      `TruncateSeries`, `SplitSeries` and `DeleteOverride`, each at an instance named by
+      the recurrence id `Occurrences` gave it.
+- [x] **Collections:** `Collections1.Create(kind, name, color) → id` and
+      `Update(kind, id, name, color)`.
+- [x] **Client:** typed calls for all of the above. With `model`, `ItemModel::with_event`,
+      `with_todo` and `with_contact` edit through cosmic-pim's patchers, and
+      `new_event`, `new_todo` and `new_contact` make new files. `syzygyctl` gains `put`,
+      `rm` and `new-collection`.
+- [x] **Gate:** `crates/syzygyd/tests/write.rs`:
+  - [x] a created item is on disk and in `Get` byte for byte, is in `Occurrences`
+        before the call answers, and is announced once;
+  - [x] creating an existing UID, writing or removing at a stale revision, and writing
+        a UID that isn't there are all refused;
+  - [x] a change another program made after the client read the file is not
+        overwritten: `Conflict`;
+  - [x] the text must hold its UID, and no UID from another file;
+  - [x] removing one of two tasks keeps the other byte for byte, and removing the last
+        takes the file;
+  - [x] contacts are written and removed like events;
+  - [x] an edit through the model keeps the VTIMEZONE, X- properties, the override
+        and the other client's PRODID;
+  - [x] exclude, delete override, truncate (to nothing, too) and split produce the
+        instances they should, and a stale revision is refused;
+  - [x] in a calendar bound to a server, a new item queues a PUT and removing a
+        server-known item queues a DELETE under the server's href;
+  - [x] read-only collections refuse writes;
+  - [x] collections are created (a calendar and an address book may share a name) and
+        renamed; bad colors and empty names are refused.
+
+What changed from the plan:
+
+- **`Put` writes the client's text verbatim instead of saving through `Store::save`.**
+  cosmic-pim's model saves patch only the properties it models. A client changing
+  `STATUS`, or adding an X- property, through `Put` would have had its change dropped
+  without a word. `Put` is the counterpart of `Get`: the whole file in, the whole file
+  out, as with CalDAV. A Rust client that wants cosmic-pim's model gets it on the
+  client side, through the `model` feature, with the same lossless patchers.
+- **No patch to cosmic-pim was needed.** The guard is cosmic-pim's own `atomic::write`
+  token, taken under `save_and_queue`'s lock. The submodule points at the fork
+  (`LeqitDev/cosmic-pim`, upstream as a second remote) for when one is.
+- **Series edits are guarded less tightly than `Put`.** cosmic-pim's `Store` writes
+  without a token. The revision is checked under the collection lock just before the
+  edit, which excludes sync passes; an app saving the same file at the same instant is
+  not excluded.
+- **Deleting a collection moves to Phase 3.** For a collection bound to an account,
+  deleting it locally is undone by the next sync's provisioning, so it belongs with
+  accounts.
 
 ### Phase 3: accounts and the sync owner
 
+- [ ] Deleting a collection: locally for a local one, and on the server and in the
+      account's bindings for a synced one
 - [ ] `Accounts1`: List, AddPassword (with discovery), Remove, SetEnabled. Credentials
       never leave the daemon.
 - [ ] `Sync1`: SyncNow, per-account state, a Finished signal, conflicts with

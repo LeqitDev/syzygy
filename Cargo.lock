@@ -2369,6 +2369,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "cosmic-pim-accounts",
+ "cosmic-pim-caldav",
  "cosmic-pim-core",
  "cosmic-pim-sync",
  "futures-util",
