@@ -86,8 +86,11 @@ use syzygy_proto::{
 
 #[cfg(feature = "model")]
 mod model;
+mod views;
+
 #[cfg(feature = "model")]
 pub use model::*;
+pub use views::Live;
 
 /// A connection to `syzygyd`. Cheap to clone; clones share the connection.
 #[derive(Clone)]
@@ -597,6 +600,23 @@ pub enum When {
 }
 
 impl When {
+    /// The wall-clock time this is in the zone syzygyd reads dates in, the
+    /// zone a zoned time's offset is from: midnight for a whole day.
+    #[must_use]
+    pub fn local(self) -> NaiveDateTime {
+        match self {
+            Self::Date(date) => date.and_time(chrono::NaiveTime::MIN),
+            Self::Zoned(moment) => moment.naive_local(),
+            Self::Floating(time) => time,
+        }
+    }
+
+    /// The date this falls on in the zone syzygyd reads dates in.
+    #[must_use]
+    pub fn date(self) -> NaiveDate {
+        self.local().date()
+    }
+
     fn parse(text: &str) -> Result<Self, Error> {
         if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
             return Ok(Self::Date(date));

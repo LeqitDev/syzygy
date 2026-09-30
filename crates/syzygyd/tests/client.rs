@@ -7,11 +7,15 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use common::fixtures::{day, fixtures, instant, utc};
+use common::{ANNOUNCED_WITHIN, QUIET_FOR};
+use futures_util::StreamExt;
 use syzygy_client::{
-    Birthday, Client, Contact, Error, Event, Freq, Group, Labeled, Occurrence, Photo, Recurrence,
-    Repeat, Scope, Time, Todo, TodoStatus, Tz, Until,
+    Birthday, Client, CollectionKind, Contact, Error, Event, Freq, Group, Labeled, Live,
+    Occurrence, Photo, Recurrence, Repeat, Scope, Time, Todo, TodoStatus, Tz, Until,
 };
 
 const WEEKLY: &str = "weekly@example.com";
@@ -601,4 +605,109 @@ async fn occurrences_are_removed_by_scope() {
         client.calendar_item("personal", WEEKLY).await,
         Err(Error::NotFound(_))
     ));
+}
+
+/// The next listing a view gives, or a panic if none comes in time.
+async fn next<T>(view: &mut Live<T>) -> Arc<[T]> {
+    tokio::time::timeout(ANNOUNCED_WITHIN, view.next())
+        .await
+        .expect("the view gave no listing in time")
+        .expect("the view ended")
+        .unwrap()
+}
+
+/// Asserts that a view gives no listing for a while.
+async fn assert_still<T>(view: &mut Live<T>) {
+    assert!(
+        tokio::time::timeout(QUIET_FOR, view.next()).await.is_err(),
+        "the view gave a listing it had no reason to"
+    );
+}
+
+#[tokio::test]
+async fn the_agenda_view_follows_its_calendars_in_an_agendas_order() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let mut view = client
+        .watch_agenda(day("2026-10-01"), day("2026-11-15"), &["personal"])
+        .await
+        .unwrap();
+
+    let first = next(&mut view).await;
+    let days: Vec<NaiveDate> = first.iter().map(|o| o.start.date()).collect();
+    assert_eq!(
+        days,
+        [
+            day("2026-10-12"),
+            day("2026-10-19"),
+            day("2026-10-26"),
+            day("2026-10-31"),
+            day("2026-11-02"),
+        ]
+    );
+
+    // Neither a contact nor another calendar is the view's business.
+    client
+        .create_contact("personal", &Contact::new("Ada Lovelace"))
+        .await
+        .unwrap();
+    client
+        .create_event(
+            "work",
+            &Event::new(
+                "Standup",
+                berlin("2026-10-13 09:00"),
+                berlin("2026-10-13 09:15"),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_still(&mut view).await;
+
+    let uid = client
+        .create_event(
+            "personal",
+            &Event::new(
+                "Dentist",
+                berlin("2026-10-12 08:00"),
+                berlin("2026-10-12 09:00"),
+            ),
+        )
+        .await
+        .unwrap();
+    let second = next(&mut view).await;
+    assert_eq!(second.len(), 6);
+    assert_eq!(
+        second[0].uid, uid,
+        "08:00 comes before 09:00 on the same day"
+    );
+}
+
+#[tokio::test]
+async fn the_task_contact_and_collection_views_follow_changes() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let mut todos = client.watch_todos(&["work"]).await.unwrap();
+    let mut contacts = client.watch_contacts(&[]).await.unwrap();
+    let mut collections = client.watch_collections().await.unwrap();
+    assert_eq!(next(&mut todos).await.len(), 2);
+    assert_eq!(next(&mut contacts).await.len(), 2);
+    let count = next(&mut collections).await.len();
+
+    client.set_todo_done("work", "plants", true).await.unwrap();
+    let listed = next(&mut todos).await;
+    let plants = listed.iter().find(|t| t.uid == "plants").unwrap();
+    assert_eq!(plants.status, TodoStatus::Completed);
+
+    client
+        .create_contact("personal", &Contact::new("Ada Lovelace"))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut contacts).await.len(), 3);
+
+    client
+        .create_collection(CollectionKind::Calendar, "Garden", None)
+        .await
+        .unwrap();
+    assert_eq!(next(&mut collections).await.len(), count + 1);
 }
