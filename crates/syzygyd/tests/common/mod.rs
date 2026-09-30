@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 pub mod fixtures;
+pub mod notifications;
 pub mod servers;
 
 use std::io::{BufRead, BufReader};
@@ -170,7 +171,11 @@ pub struct Harness {
 
 impl Harness {
     pub async fn start(data: Data) -> Self {
-        let bus = PrivateBus::start();
+        Self::start_on(PrivateBus::start(), data).await
+    }
+
+    /// Starts the daemon on a bus a test has already put things on.
+    pub async fn start_on(bus: PrivateBus, data: Data) -> Self {
         let server = bus.connect().await;
         let service = syzygyd::serve(&server, data.options()).await.unwrap();
         server

@@ -15,11 +15,14 @@ readable by khal, khard and the Slate and Circle apps alike.
 
 ## Status
 
-Phase 3 is done. `syzygyd` serves calendars, tasks and contacts on
+Phase 4 is done. `syzygyd` serves calendars, tasks and contacts on
 `io.github.leqitdev.Syzygy`, for reading and writing, and announces every
 change to them, whoever made it. It syncs CalDAV and CardDAV accounts, the same
-ones Slate, Circle and Envelope use, from the start of the session. While
-Slate's own daemon runs, it leaves syncing to that. Reminders are Phase 4. The design and the phased plan are in
+ones Slate, Circle and Envelope use, from the start of the session, and fires
+the alarms of events and tasks as desktop notifications. It leaves syncing to
+Slate's daemon while that runs, and reminders to Slate while either the daemon
+or the app runs, so nothing is done twice. OAuth accounts (Google,
+Microsoft) are Phase 5. The design and the phased plan are in
 [`docs/design.md`](docs/design.md).
 
 ## Building

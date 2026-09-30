@@ -302,8 +302,8 @@ What changed from the plan:
 - [x] **Coexistence with Slate's daemon: defer to it** (the user's choice, 2026-09-30).
       While `com.magnetaros.Slate.Reminders` has an owner, `syzygyd` runs no passes of
       its own, and `Sync` goes to Slate's `Background.Sync`. When the name goes,
-      `syzygyd` takes over and says so in `Owner`. A suite-wide sync-owner name is still
-      to be proposed upstream.
+      `syzygyd` takes over and says so in `Owner`. Proposing a suite-wide sync-owner name
+      upstream moved to Phase 7.
 - [x] **Collections:** `Delete(kind, id)` deletes a local collection or a feed, and
       refuses one bound to an account. `Subscribe(name, url, color)` adds an ICS feed,
       fetched once before the call answers; a feed that cannot be fetched is not kept.
@@ -355,10 +355,56 @@ What changed from the plan:
 
 ### Phase 4: reminders
 
-- [ ] `Reminders1`: Upcoming, Snooze, Dismiss, and a Fired signal. Covers VEVENT and
-      VTODO alarms, fired as desktop notifications, with a digest of missed reminders on
-      resume.
-- [ ] Don't fire while slate-daemon owns its name
+- [x] **`Reminders1`:**
+  - `Upcoming(hours)`, `Snooze(id, seconds)` and `Dismiss(id)`;
+  - the signals `Fired(reminder)` and `Activated(reminder)`, the latter sent when the
+    notification is clicked, so a calendar app can open the event;
+  - an `Active` property.
+- [x] **The engine** (`crates/syzygyd/src/reminders.rs`):
+  - It plans 24 hours ahead from cosmic-pim's own reading of every alarm form
+    (start-relative, end-relative and fixed-time), for each event occurrence and each
+    open task.
+  - It plans again when calendars change (the store worker's change counter), every
+    ten minutes and on resume, and sleeps until the next alarm is due.
+- [x] **Notifications** go through `org.freedesktop.Notifications`, with Open and Snooze
+      (ten minutes) buttons, and stay up until dealt with.
+  - An alarm is fired if it is caught within five minutes of going off, as in Slate.
+  - Alarms missed while asleep or not running come as one "while you were away"
+    notification.
+  - What fired, was dismissed or snoozed is kept in
+    `$XDG_STATE_HOME/syzygy/reminders.json`.
+- [x] **Coexistence with Slate:** while Slate runs, it fires reminders itself, from its
+      daemon (`com.magnetaros.Slate.Reminders`) or, without one, from the app
+      (`com.magnetaros.Slate`), so `syzygyd` fires none. When Slate goes, `syzygyd`
+      takes over from that moment and leaves what came due before to Slate.
+- [x] **Client and CLI:** typed calls, `Change::ReminderFired` and
+      `Change::ReminderActivated`, and `syzygyctl reminders`, `snooze` and `dismiss`.
+- [x] **Gate:** `crates/syzygyd/tests/reminders.rs`, with a stand-in notification server
+      on the bus:
+  - [x] an event's alarm goes off once, with its text and buttons, and is remembered;
+  - [x] a task's alarm, relative to its due time, goes off too;
+  - [x] snoozing over the bus brings a reminder back, and the notification's Snooze
+        button puts it off by ten minutes;
+  - [x] clicking a notification sends `Activated` for its event;
+  - [x] a dismissed reminder stays quiet;
+  - [x] two alarms missed while away come as one notification, and one from before
+        the daemon last looked is left out;
+  - [x] beside Slate, nothing is fired, and after Slate goes, only what comes due
+        after the takeover.
+
+What changed from the plan:
+
+- **Deferring to Slate covers its app as well as its daemon.** Slate's app fires
+  reminders itself when its daemon is not running, so either one on the bus means
+  Slate is firing them.
+- **Only an item's own alarms fire.** Slate falls back to a default alarm from its
+  settings for events that carry none; `syzygyd` has no such setting yet.
+- **Notification text is English.** syzygy has no translations yet; the text is kept
+  to a summary, a time and a place.
+- **Slate's app, alone, refreshes feeds too.** Without its daemon it fetches ICS feeds
+  every five minutes. It does not sync accounts on a timer. `syzygyd` defers sync only
+  to Slate's daemon, so while the app runs alone a feed may be fetched twice. The
+  fetches are conditional GETs, so this is harmless.
 
 ### Phase 5: OAuth accounts
 
@@ -372,5 +418,8 @@ What changed from the plan:
 - [ ] NixOS module options
 
 ### Phase 7: optional
+- [ ] Propose a suite-wide sync-owner bus name to cosmic-pim, so that Slate, Circle and
+      syzygyd all defer to whichever one holds it. Today only Slate's daemon has such a
+      name, and it is Slate's own. The user posts it; syzygy drafts it.
 - [ ] A Flatpak sample app with nothing but `--talk-name=io.github.leqitdev.Syzygy`
 - [ ] An agenda in the COSMIC time applet
