@@ -1,0 +1,38 @@
+# syzygy
+
+The shared calendar, task and contact service for the COSMIC desktop, in the
+role Evolution Data Server plays on GNOME and Akonadi on KDE, written in Rust
+and built on [cosmic-pim](https://github.com/Magnetar-OS/cosmic-pim).
+
+One daemon, `syzygyd`, owns the user's calendars, tasks and contacts and
+serves them on the session bus. Apps, applets and Flatpaks get them from it
+instead of reading the files and the keyring themselves. They talk to it
+through `syzygy-client`, or through plain D-Bus from any language.
+
+The data stays where cosmic-pim keeps it: plain vdir collections of `.ics` and
+`.vcf` files under `~/.local/share/calendars` and `~/.local/share/contacts`,
+readable by khal, khard and the Slate and Circle apps alike.
+
+## Status
+
+Phase 0: the workspace builds against cosmic-pim, but the daemon serves nothing
+yet. The design and the phased plan are in [`docs/design.md`](docs/design.md).
+
+## Building
+
+cosmic-pim is a git submodule:
+
+```sh
+git clone --recurse-submodules <this repository>
+# or, in an existing checkout
+git submodule update --init
+```
+
+`nix develop` provides the toolchain cosmic-pim is pinned to (Rust 1.98.1),
+together with everything the tests need. `nix build` builds the package.
+
+## License
+
+`syzygy-proto` and `syzygy-client` are MPL-2.0, like the cosmic-pim crates
+they sit beside, so any app can link them. `syzygyd` and `syzygyctl` are
+GPL-3.0-or-later. The license texts are in [`LICENSES/`](LICENSES).

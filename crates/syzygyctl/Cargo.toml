@@ -1,0 +1,14 @@
+[package]
+name = "syzygyctl"
+description = "Command-line client for syzygyd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+
+[dependencies]
+syzygy-client.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

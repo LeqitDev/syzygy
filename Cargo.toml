@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/syzygy-client",
+    "crates/syzygy-proto",
+    "crates/syzygyctl",
+    "crates/syzygyd",
+]
+# A workspace of its own, pinned as a submodule; see [patch.crates-io] below.
+exclude = ["external/cosmic-pim"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# cosmic-pim's; raise it together with rust-toolchain.toml when the submodule
+# moves. The flake's toolchain-pin check compares the two toolchain files.
+rust-version = "1.98.1"
+
+[workspace.dependencies]
+syzygy-client = { path = "crates/syzygy-client", version = "0.1.0" }
+syzygy-proto = { path = "crates/syzygy-proto", version = "0.1.0" }
+
+# Declared as the crates.io releases, so syzygy-client stays publishable; the
+# patch section builds them from the submodule instead. Mail is Envelope's, so
+# the sync crate goes without its default `mail` feature and the stack it pulls.
+cosmic-pim-accounts = "2"
+cosmic-pim-core = "2"
+cosmic-pim-sync = { version = "2", default-features = false }
+
+# tokio rather than zbus's default async-io: cosmic-pim's watcher hands out
+# tokio channels, and the blocking store and sync calls go to spawn_blocking.
+tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "signal", "sync"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+
+[patch.crates-io]
+cosmic-pim-accounts = { path = "external/cosmic-pim/crates/cosmic-pim-accounts" }
+cosmic-pim-auth = { path = "external/cosmic-pim/crates/cosmic-pim-auth" }
+cosmic-pim-caldav = { path = "external/cosmic-pim/crates/cosmic-pim-caldav" }
+cosmic-pim-core = { path = "external/cosmic-pim/crates/cosmic-pim-core" }
+cosmic-pim-sync = { path = "external/cosmic-pim/crates/cosmic-pim-sync" }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# Doc comments here are prose about D-Bus, vdir, SQLite and friends.
+# Backticking every proper noun would make them harder to read, not easier.
+doc_markdown = "allow"

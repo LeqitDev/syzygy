@@ -1,0 +1,20 @@
+[package]
+name = "syzygy-client"
+description = "Typed async client for syzygy, the shared calendar, task and contact service for COSMIC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MPL-2.0"
+
+[dependencies]
+# Parses items into cosmic-pim's own model types for clients that want them;
+# the wire only carries the verbatim .ics and .vcf bytes.
+cosmic-pim-core = { workspace = true, optional = true }
+syzygy-proto.workspace = true
+zbus.workspace = true
+
+[features]
+model = ["dep:cosmic-pim-core"]
+
+[lints]
+workspace = true

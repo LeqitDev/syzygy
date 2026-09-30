@@ -1,0 +1,8 @@
+# The toolchain cosmic-pim is developed and released against: its crates are
+# edition 2024 with rust-version 1.98.1, and they build from the submodule as
+# part of this workspace. Keep the channel equal to
+# external/cosmic-pim/rust-toolchain.toml; the flake's toolchain-pin check
+# fails when the two differ.
+[toolchain]
+channel = "1.98.1"
+components = ["clippy", "rustfmt", "rust-analyzer", "rust-src"]

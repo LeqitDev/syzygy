@@ -2,6 +2,3 @@
 /result
 /result-*
 .direnv/
-/tools/registry-probe/actual.txt
-/tools/book-probe/actual.txt
-/tools/book-probe/actual-write.txt

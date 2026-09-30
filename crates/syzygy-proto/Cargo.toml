@@ -1,0 +1,13 @@
+[package]
+name = "syzygy-proto"
+description = "syzygy's D-Bus contract: bus and interface names, wire types, errors and proxies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MPL-2.0"
+
+[dependencies]
+zbus.workspace = true
+
+[lints]
+workspace = true
