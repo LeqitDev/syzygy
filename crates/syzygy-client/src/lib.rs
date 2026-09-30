@@ -4,6 +4,356 @@
 //! A typed async client for `syzygyd`, the service that owns the user's
 //! calendars, tasks and contacts on COSMIC.
 //!
+//! ```no_run
+//! # async fn demo() -> Result<(), syzygy_client::Error> {
+//! use chrono::NaiveDate;
+//! use futures_util::StreamExt;
+//!
+//! let client = syzygy_client::Client::connect().await?;
+//! let october = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+//! let november = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+//! for occurrence in client.occurrences(october, november, &[]).await? {
+//!     println!("{:?} {}", occurrence.start, occurrence.summary);
+//! }
+//!
+//! let mut changes = client.changes().await?;
+//! while let Some(change) = changes.next().await {
+//!     println!("{change:?}");
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! Items travel as the verbatim iCalendar and vCard bytes they are stored as,
-//! each with a revision to hand back on writes. With the `model` feature the
-//! client also parses them into cosmic-pim's model types.
+//! each with a revision naming that version. With the `model` feature,
+//! [`Item`] can also be parsed into cosmic-pim's model types.
+//!
+//! The calls are those of `syzygy_proto`'s proxies, with the wire's strings
+//! parsed into dates, times and options; the proxies themselves are there for
+//! anything this crate doesn't cover.
+//!
+//! Every call fails with [`Error`]: `Error::ZBus` when the bus itself failed
+//! or `syzygyd` could not be started, and the other variants as `syzygyd`
+//! answered them.
+
+// Every call fails the same way, which the crate docs say once.
+#![allow(clippy::missing_errors_doc)]
+
+use std::pin::Pin;
+
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
+use futures_util::{Stream, StreamExt};
+use syzygy_proto::{Calendar1Proxy, Collections1Proxy, Contacts1Proxy, Tasks1Proxy};
+pub use syzygy_proto::{
+    Collection, CollectionKind, ContactSummary, Error, Item, ItemKind, ItemRef, TodoStatus,
+};
+
+#[cfg(feature = "model")]
+mod model;
+#[cfg(feature = "model")]
+pub use model::ItemModel;
+
+/// A connection to `syzygyd`. Cheap to clone; clones share the connection.
+#[derive(Clone)]
+pub struct Client {
+    collections: Collections1Proxy<'static>,
+    calendar: Calendar1Proxy<'static>,
+    tasks: Tasks1Proxy<'static>,
+    contacts: Contacts1Proxy<'static>,
+}
+
+impl Client {
+    /// Connects over the session bus. The bus starts `syzygyd` on the first
+    /// call if it isn't running.
+    pub async fn connect() -> Result<Self, Error> {
+        Self::with_connection(zbus::Connection::session().await?).await
+    }
+
+    /// Uses a connection the caller already has, on whatever bus `syzygyd`
+    /// is on.
+    pub async fn with_connection(connection: zbus::Connection) -> Result<Self, Error> {
+        Ok(Self {
+            collections: Collections1Proxy::new(&connection).await?,
+            calendar: Calendar1Proxy::new(&connection).await?,
+            tasks: Tasks1Proxy::new(&connection).await?,
+            contacts: Contacts1Proxy::new(&connection).await?,
+        })
+    }
+
+    /// Every calendar and address book, calendars first, each kind sorted by
+    /// name.
+    pub async fn collections(&self) -> Result<Vec<Collection>, Error> {
+        self.collections.list().await
+    }
+
+    /// Every occurrence overlapping the local dates `from` up to, not
+    /// including, `to`, in the calendars named, or in all when none are.
+    pub async fn occurrences(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        calendars: &[&str],
+    ) -> Result<Vec<Occurrence>, Error> {
+        let from = from.format("%Y-%m-%d").to_string();
+        let to = to.format("%Y-%m-%d").to_string();
+        self.calendar
+            .occurrences(&from, &to, calendars)
+            .await?
+            .into_iter()
+            .map(Occurrence::try_from)
+            .collect()
+    }
+
+    /// The file holding the event or task `uid` in `calendar`.
+    pub async fn calendar_item(&self, calendar: &str, uid: &str) -> Result<Item, Error> {
+        self.calendar.get(calendar, uid).await
+    }
+
+    /// The IANA name of the timezone `syzygyd` reads local dates in.
+    pub async fn timezone(&self) -> Result<String, Error> {
+        Ok(self.calendar.timezone().await?)
+    }
+
+    /// Every task in the calendars named, or in all when none are,
+    /// unfinished first, then by due date and priority.
+    pub async fn todos(&self, calendars: &[&str]) -> Result<Vec<Todo>, Error> {
+        self.tasks
+            .list(calendars)
+            .await?
+            .into_iter()
+            .map(Todo::try_from)
+            .collect()
+    }
+
+    /// Every contact and group in the books named, or in all when none are.
+    pub async fn contacts(&self, books: &[&str]) -> Result<Vec<ContactSummary>, Error> {
+        self.contacts.list(books).await
+    }
+
+    /// The contacts, not groups, matching `needle` by name, nickname, email,
+    /// phone number, organisation or category.
+    pub async fn search_contacts(
+        &self,
+        needle: &str,
+        books: &[&str],
+    ) -> Result<Vec<ContactSummary>, Error> {
+        self.contacts.search(needle, books).await
+    }
+
+    /// The file holding the contact `uid` in `book`.
+    pub async fn contact_item(&self, book: &str, uid: &str) -> Result<Item, Error> {
+        self.contacts.get(book, uid).await
+    }
+
+    /// Every change from now on, from `syzygyd` or anything else that
+    /// writes the files, as one stream.
+    pub async fn changes(&self) -> Result<Pin<Box<dyn Stream<Item = Change> + Send>>, Error> {
+        let collections = self
+            .collections
+            .receive_changed()
+            .await?
+            .map(|_| Change::Collections);
+        let items =
+            self.collections
+                .receive_items_changed()
+                .await?
+                .filter_map(|signal| async move {
+                    let args = signal.args().ok()?;
+                    Some(Change::Items {
+                        kind: args.kind,
+                        collection: args.collection,
+                        added: args.added,
+                        modified: args.modified,
+                        removed: args.removed,
+                    })
+                });
+        let timezone = self
+            .calendar
+            .receive_timezone_changed()
+            .await
+            .filter_map(|change| async move { change.get().await.ok().map(Change::Timezone) });
+        Ok(Box::pin(futures_util::stream::select(
+            collections,
+            futures_util::stream::select(items, timezone),
+        )))
+    }
+}
+
+/// One change `syzygyd` announced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// A collection appeared, went, or changed its name, color or
+    /// writability; list them again.
+    Collections,
+    /// Items in one collection changed. An item that shares a file with a
+    /// changed one is reported as modified too.
+    Items {
+        /// What the collection holds.
+        kind: CollectionKind,
+        /// Its id.
+        collection: String,
+        /// New items.
+        added: Vec<ItemRef>,
+        /// Changed items.
+        modified: Vec<ItemRef>,
+        /// Items that are gone.
+        removed: Vec<ItemRef>,
+    },
+    /// Local dates are now read in this timezone; occurrences are worth
+    /// fetching again.
+    Timezone(String),
+}
+
+/// A point or a day in time, as events and tasks give them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// A whole day.
+    Date(NaiveDate),
+    /// A moment, with the offset it has where it was set.
+    Zoned(DateTime<FixedOffset>),
+    /// A wall-clock time that means the same wherever the viewer is.
+    Floating(NaiveDateTime),
+}
+
+impl When {
+    fn parse(text: &str) -> Result<Self, Error> {
+        if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+            return Ok(Self::Date(date));
+        }
+        if let Ok(moment) = DateTime::parse_from_rfc3339(text) {
+            return Ok(Self::Zoned(moment));
+        }
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S")
+            .map(Self::Floating)
+            .map_err(|_| invalid(text))
+    }
+
+    fn parse_optional(text: &str) -> Result<Option<Self>, Error> {
+        (!text.is_empty()).then(|| Self::parse(text)).transpose()
+    }
+}
+
+/// One occurrence of an event: a one-off event, or one instance of a series
+/// with any override applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Occurrence {
+    /// The calendar it lives in.
+    pub calendar: String,
+    /// The event's UID.
+    pub uid: String,
+    /// For an instance of a series, the original start that names it.
+    pub recurrence_id: Option<DateTime<Utc>>,
+    /// A date for an all-day occurrence, otherwise a zoned time.
+    pub start: When,
+    /// Exclusive, like `start`.
+    pub end: When,
+    /// The title.
+    pub summary: String,
+    /// Where.
+    pub location: Option<String>,
+}
+
+impl TryFrom<syzygy_proto::Occurrence> for Occurrence {
+    type Error = Error;
+
+    fn try_from(wire: syzygy_proto::Occurrence) -> Result<Self, Error> {
+        Ok(Self {
+            recurrence_id: utc_optional(&wire.recurrence_id)?,
+            start: When::parse(&wire.start)?,
+            end: When::parse(&wire.end)?,
+            location: optional(wire.location),
+            calendar: wire.calendar,
+            uid: wire.uid,
+            summary: wire.summary,
+        })
+    }
+}
+
+/// A task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Todo {
+    /// The calendar it lives in.
+    pub calendar: String,
+    /// Its UID.
+    pub uid: String,
+    /// The title.
+    pub summary: String,
+    /// Where it stands.
+    pub status: TodoStatus,
+    /// When work may begin.
+    pub start: Option<When>,
+    /// When it is due.
+    pub due: Option<When>,
+    /// When it was completed.
+    pub completed: Option<DateTime<Utc>>,
+    /// 1 is highest and 9 lowest; `None` when none was set.
+    pub priority: Option<u8>,
+    /// 0 to 100.
+    pub percent_complete: u8,
+    /// The UID of the task this one is a subtask of.
+    pub parent: Option<String>,
+    /// Categories, in the order the task lists them.
+    pub categories: Vec<String>,
+}
+
+impl TryFrom<syzygy_proto::TodoSummary> for Todo {
+    type Error = Error;
+
+    fn try_from(wire: syzygy_proto::TodoSummary) -> Result<Self, Error> {
+        Ok(Self {
+            start: When::parse_optional(&wire.start)?,
+            due: When::parse_optional(&wire.due)?,
+            completed: utc_optional(&wire.completed)?,
+            priority: (wire.priority != 0).then_some(wire.priority),
+            parent: optional(wire.parent),
+            calendar: wire.calendar,
+            uid: wire.uid,
+            summary: wire.summary,
+            status: wire.status,
+            percent_complete: wire.percent_complete,
+            categories: wire.categories,
+        })
+    }
+}
+
+fn optional(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+fn utc_optional(text: &str) -> Result<Option<DateTime<Utc>>, Error> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    DateTime::parse_from_rfc3339(text)
+        .map(|moment| Some(moment.with_timezone(&Utc)))
+        .map_err(|_| invalid(text))
+}
+
+fn invalid(text: &str) -> Error {
+    Error::InvalidData(format!(
+        "syzygyd sent “{text}” where a date or time belongs"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_tells_dates_zoned_and_floating_times_apart() {
+        assert_eq!(
+            When::parse("2026-10-01").unwrap(),
+            When::Date(NaiveDate::from_ymd_opt(2026, 10, 1).unwrap())
+        );
+        let When::Zoned(moment) = When::parse("2026-10-01T09:00:00+02:00").unwrap() else {
+            panic!("not zoned");
+        };
+        assert_eq!(moment.offset().local_minus_utc(), 7200);
+        assert!(matches!(
+            When::parse("2026-10-01T09:00:00").unwrap(),
+            When::Floating(_)
+        ));
+        assert!(When::parse("soon").is_err());
+        assert_eq!(When::parse_optional("").unwrap(), None);
+    }
+}

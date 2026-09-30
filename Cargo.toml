@@ -26,13 +26,23 @@ syzygy-proto = { path = "crates/syzygy-proto", version = "0.1.0" }
 cosmic-pim-accounts = "2"
 cosmic-pim-core = "2"
 cosmic-pim-sync = { version = "2", default-features = false }
+# The versions cosmic-pim already pulls in, so there is one of each.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10.4"
 
+blake3 = "1.8"
+clap = { version = "4.5", features = ["derive"] }
+futures-util = "0.3.34"
+# The wire structs derive both.
+serde = { version = "1.0.229", features = ["derive"] }
+tempfile = "3.27"
 # tokio rather than zbus's default async-io: cosmic-pim's watcher hands out
 # tokio channels, and the blocking store and sync calls go to spawn_blocking.
-tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+zvariant = "5.15"
 
 [patch.crates-io]
 cosmic-pim-accounts = { path = "external/cosmic-pim/crates/cosmic-pim-accounts" }

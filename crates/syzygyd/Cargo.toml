@@ -7,6 +7,10 @@ rust-version.workspace = true
 license = "GPL-3.0-or-later"
 
 [dependencies]
+blake3.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+# Accounts and sync arrive in phase 3.
 cosmic-pim-accounts.workspace = true
 cosmic-pim-core.workspace = true
 cosmic-pim-sync.workspace = true
@@ -15,6 +19,11 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zbus.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+syzygy-client.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
