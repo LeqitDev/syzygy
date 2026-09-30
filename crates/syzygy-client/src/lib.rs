@@ -45,10 +45,11 @@ use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
 use futures_util::{Stream, StreamExt};
 pub use syzygy_proto::{
     Account, AccountStatus, AuthKind, Collection, CollectionKind, Conflict, ConflictKind,
-    ContactSummary, Error, Item, ItemKind, ItemRef, Provider, TodoStatus,
+    ContactSummary, Error, Item, ItemKind, ItemRef, Provider, Reminder, TodoStatus,
 };
 use syzygy_proto::{
-    Accounts1Proxy, Calendar1Proxy, Collections1Proxy, Contacts1Proxy, Sync1Proxy, Tasks1Proxy,
+    Accounts1Proxy, Calendar1Proxy, Collections1Proxy, Contacts1Proxy, Reminders1Proxy, Sync1Proxy,
+    Tasks1Proxy,
 };
 
 #[cfg(feature = "model")]
@@ -65,6 +66,7 @@ pub struct Client {
     contacts: Contacts1Proxy<'static>,
     accounts: Accounts1Proxy<'static>,
     sync: Sync1Proxy<'static>,
+    reminders: Reminders1Proxy<'static>,
 }
 
 impl Client {
@@ -84,6 +86,7 @@ impl Client {
             contacts: Contacts1Proxy::new(&connection).await?,
             accounts: Accounts1Proxy::new(&connection).await?,
             sync: Sync1Proxy::new(&connection).await?,
+            reminders: Reminders1Proxy::new(&connection).await?,
         })
     }
 
@@ -401,6 +404,27 @@ impl Client {
         self.collections.delete(kind, id).await
     }
 
+    /// The reminders due in the next `hours` hours, soonest first.
+    pub async fn upcoming_reminders(&self, hours: u32) -> Result<Vec<Reminder>, Error> {
+        self.reminders.upcoming(hours).await
+    }
+
+    /// Has a reminder go off again after `by`, to the second.
+    pub async fn snooze_reminder(&self, id: &str, by: std::time::Duration) -> Result<(), Error> {
+        let seconds = u32::try_from(by.as_secs()).unwrap_or(u32::MAX);
+        self.reminders.snooze(id, seconds).await
+    }
+
+    /// Has a reminder not go off again.
+    pub async fn dismiss_reminder(&self, id: &str) -> Result<(), Error> {
+        self.reminders.dismiss(id).await
+    }
+
+    /// Whether `syzygyd` fires reminders, rather than Slate.
+    pub async fn reminders_active(&self) -> Result<bool, Error> {
+        Ok(self.reminders.active().await?)
+    }
+
     /// Every change from now on, from `syzygyd` or anything else that
     /// writes the files, as one stream.
     ///
@@ -465,7 +489,23 @@ impl Client {
                 }
                 std::future::ready(changed.then_some(Change::SyncOwner(owner)))
             });
+        let fired = self
+            .reminders
+            .receive_fired()
+            .await?
+            .filter_map(|signal| async move {
+                Some(Change::ReminderFired(signal.args().ok()?.reminder))
+            });
+        let activated = self
+            .reminders
+            .receive_activated()
+            .await?
+            .filter_map(|signal| async move {
+                Some(Change::ReminderActivated(signal.args().ok()?.reminder))
+            });
         Ok(Box::pin(futures_util::stream::select_all([
+            fired.boxed(),
+            activated.boxed(),
             collections.boxed(),
             items.boxed(),
             timezone.boxed(),
@@ -506,6 +546,11 @@ pub enum Change {
     /// Sync is now run by this bus name: `syzygyd`'s own, or another sync
     /// owner it defers to.
     SyncOwner(String),
+    /// A reminder went off.
+    ReminderFired(Reminder),
+    /// Someone clicked a reminder's notification; show them the event or
+    /// task.
+    ReminderActivated(Reminder),
 }
 
 /// A point or a day in time, as events and tasks give them.

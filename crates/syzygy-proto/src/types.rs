@@ -283,3 +283,29 @@ pub struct Conflict {
     /// The server's text, or empty if the server's change was a deletion.
     pub remote: String,
 }
+
+/// One alarm of one event occurrence or task, due or coming.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Reminder {
+    /// Names this alarm of this occurrence at this time; stable while none of
+    /// them changes, and for `Snooze` and `Dismiss`.
+    pub id: String,
+    /// An event or a task.
+    pub kind: ItemKind,
+    /// The calendar it lives in.
+    pub calendar: String,
+    /// Its UID.
+    pub uid: String,
+    /// For an instance of a series, the instance, in UTC; otherwise empty.
+    pub recurrence_id: String,
+    /// The title.
+    pub summary: String,
+    /// The location, or empty.
+    pub location: String,
+    /// When the event starts, or the task is due: a date, a zoned time or a
+    /// floating time, as `Occurrence` and `TodoSummary` give them.
+    pub starts: String,
+    /// When the alarm goes off, in UTC; for a snoozed one, when it will go
+    /// off again.
+    pub fires_at: String,
+}

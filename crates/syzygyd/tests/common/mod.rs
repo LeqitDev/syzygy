@@ -150,6 +150,7 @@ impl Data {
             sync_interval: Duration::from_secs(3600),
             sync_after_write: Duration::from_millis(200),
             follow_system: false,
+            state: self.dir.path().join("state"),
         }
     }
 

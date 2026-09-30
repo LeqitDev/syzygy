@@ -18,7 +18,7 @@ use cosmic_pim_core::model::{Contact, local_timezone};
 use syzygy_proto::{
     Collection, CollectionKind, ContactSummary, Error, Item, Occurrence, TodoSummary,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::Options;
 use crate::catalog::{Catalog, Changes, Lookup, revision};
@@ -30,9 +30,16 @@ type Job = Box<dyn FnOnce(&mut State) + Send>;
 #[derive(Clone)]
 pub struct Handle {
     jobs: std::sync::mpsc::Sender<Job>,
+    generation: watch::Receiver<u64>,
 }
 
 impl Handle {
+    /// A counter that moves each time the worker finds calendars, tasks or
+    /// contacts changed, or the timezone they are read in.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.generation.clone()
+    }
+
     /// Runs `job` on the worker and returns what it returns.
     pub async fn run<T: Send + 'static>(
         &self,
@@ -60,6 +67,7 @@ pub async fn spawn(options: &Options) -> Result<(Handle, oneshot::Receiver<()>),
     let (jobs, queue) = std::sync::mpsc::channel::<Job>();
     let (opened, open_result) = oneshot::channel();
     let (ended, finished) = oneshot::channel::<()>();
+    let (generation, generations) = watch::channel(0u64);
     let options = options.clone();
 
     std::thread::Builder::new()
@@ -67,7 +75,7 @@ pub async fn spawn(options: &Options) -> Result<(Handle, oneshot::Receiver<()>),
         .spawn(move || {
             // Dropped when this thread ends, however it ends.
             let _ended = ended;
-            let mut state = match State::open(options) {
+            let mut state = match State::open(options, generation) {
                 Ok(state) => {
                     let _ = opened.send(Ok(()));
                     state
@@ -84,7 +92,13 @@ pub async fn spawn(options: &Options) -> Result<(Handle, oneshot::Receiver<()>),
         .map_err(|error| Error::Failed(format!("cannot start the store worker: {error}")))?;
 
     open_result.await.map_err(|_| stopped())??;
-    Ok((Handle { jobs }, finished))
+    Ok((
+        Handle {
+            jobs,
+            generation: generations,
+        },
+        finished,
+    ))
 }
 
 /// What the worker owns.
@@ -92,16 +106,18 @@ pub struct State {
     pub(crate) options: Options,
     pub(crate) store: Store,
     pub(crate) catalog: Catalog,
+    generation: watch::Sender<u64>,
 }
 
 impl State {
-    fn open(options: Options) -> Result<Self, Error> {
+    fn open(options: Options, generation: watch::Sender<u64>) -> Result<Self, Error> {
         let store = open_store(&options.calendars, &options.index)?;
         let catalog = Catalog::new(&options.calendars, &options.contacts);
         Ok(Self {
             options,
             store,
             catalog,
+            generation,
         })
     }
 
@@ -234,7 +250,11 @@ impl State {
         if let Err(error) = self.store.refresh() {
             tracing::warn!(%error, "cannot bring the event index up to date");
         }
-        self.catalog.rescan()
+        let changes = self.catalog.rescan();
+        if !changes.is_empty() {
+            self.generation.send_modify(|generation| *generation += 1);
+        }
+        changes
     }
 
     /// Re-opens the store if the system timezone is no longer the one it was
@@ -250,6 +270,7 @@ impl State {
             Ok(store) => {
                 tracing::info!(from = %self.store.local_timezone(), to = %now, "the timezone changed");
                 self.store = store;
+                self.generation.send_modify(|generation| *generation += 1);
                 Some(self.timezone())
             }
             Err(error) => {

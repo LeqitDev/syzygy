@@ -108,7 +108,7 @@ pub fn parse_date(text: &str) -> Option<NaiveDate> {
 
 /// A task's or an event's own time: a date, a floating time without an
 /// offset, or a zoned time with the offset it has in its zone.
-fn event_time(time: &EventTime) -> String {
+pub fn event_time(time: &EventTime) -> String {
     match time {
         EventTime::Date(day) => date(*day),
         EventTime::Floating(naive) => naive.format("%Y-%m-%dT%H:%M:%S").to_string(),
@@ -120,7 +120,16 @@ fn event_time(time: &EventTime) -> String {
 /// when they spring forward is read as the same distance past the gap, as
 /// RFC 5545 has it; a time they pass twice is the earlier one.
 fn zoned(naive: NaiveDateTime, zone: Tz) -> String {
-    let instant = match zone.from_local_datetime(&naive) {
+    local(naive, zone).to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+
+/// The instant a wall-clock time in `zone` names, read as [`zoned`] reads it.
+pub fn instant(naive: NaiveDateTime, zone: Tz) -> DateTime<Utc> {
+    local(naive, zone).with_timezone(&Utc)
+}
+
+fn local(naive: NaiveDateTime, zone: Tz) -> DateTime<Tz> {
+    match zone.from_local_datetime(&naive) {
         LocalResult::Single(instant) | LocalResult::Ambiguous(instant, _) => instant,
         LocalResult::None => {
             // Gaps are an hour nearly everywhere; the offset before the gap
@@ -129,11 +138,10 @@ fn zoned(naive: NaiveDateTime, zone: Tz) -> String {
             let utc = naive - before.fix();
             zone.from_utc_datetime(&utc)
         }
-    };
-    instant.to_rfc3339_opts(SecondsFormat::Secs, false)
+    }
 }
 
-fn utc(instant: DateTime<Utc>) -> String {
+pub fn utc(instant: DateTime<Utc>) -> String {
     instant.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 

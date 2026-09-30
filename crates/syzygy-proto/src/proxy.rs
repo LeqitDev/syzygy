@@ -23,7 +23,7 @@
 
 use crate::{
     AccountStatus, Collection, CollectionKind, Conflict, ContactSummary, Error, Item, ItemRef,
-    Occurrence, TodoSummary,
+    Occurrence, Reminder, TodoSummary,
 };
 
 /// Collections, and the changes to them and to what is in them.
@@ -325,4 +325,41 @@ pub trait Sync1 {
     /// Whether a pass is running.
     #[zbus(property)]
     fn syncing(&self) -> zbus::Result<bool>;
+}
+
+/// Reminders: the alarms of events and tasks, fired as desktop
+/// notifications.
+#[zbus::proxy(
+    interface = "io.github.leqitdev.Syzygy.Reminders1",
+    default_service = "io.github.leqitdev.Syzygy",
+    default_path = "/io/github/leqitdev/Syzygy"
+)]
+pub trait Reminders1 {
+    /// The reminders due in the next `hours` hours (at most a week), soonest
+    /// first, snoozed ones at the time they will go off again. Dismissed and
+    /// fired ones are left out.
+    fn upcoming(&self, hours: u32) -> Result<Vec<Reminder>, Error>;
+
+    /// Has a reminder, fired or still coming, go off `seconds` from now
+    /// instead.
+    fn snooze(&self, id: &str, seconds: u32) -> Result<(), Error>;
+
+    /// Has a reminder, fired or still coming, not go off again.
+    fn dismiss(&self, id: &str) -> Result<(), Error>;
+
+    /// A reminder went off. Several that went off while the machine slept or
+    /// the daemon was not running are shown as one notification, and each
+    /// is still announced here.
+    #[zbus(signal)]
+    fn fired(&self, reminder: Reminder) -> zbus::Result<()>;
+
+    /// Someone clicked a reminder's notification: an app showing calendars
+    /// may open the event or task.
+    #[zbus(signal)]
+    fn activated(&self, reminder: Reminder) -> zbus::Result<()>;
+
+    /// Whether `syzygyd` fires reminders. It does not while Slate runs,
+    /// which fires its own, so none goes off twice.
+    #[zbus(property)]
+    fn active(&self) -> zbus::Result<bool>;
 }

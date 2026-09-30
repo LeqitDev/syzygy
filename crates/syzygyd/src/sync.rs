@@ -41,10 +41,8 @@ use tokio::sync::{Notify, watch};
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
 
+use crate::names::SLATE_DAEMON;
 use crate::worker::Handle;
-
-/// The name Slate's daemon owns while it syncs.
-pub const SLATE_OWNER: &str = "com.magnetaros.Slate.Reminders";
 
 /// NetworkManager's `NM_STATE_CONNECTED_GLOBAL`.
 const CONNECTED_GLOBAL: u32 = 70;
@@ -239,7 +237,7 @@ impl Syncer {
             .map(|account| AccountStatus {
                 account,
                 last_sync: now.clone(),
-                synced_by: SLATE_OWNER.to_owned(),
+                synced_by: SLATE_DAEMON.to_owned(),
                 ..AccountStatus::default()
             })
             .collect();
@@ -275,7 +273,7 @@ impl Syncer {
     }
 
     async fn set_owner(&self, slate: bool) {
-        let owner = if slate { SLATE_OWNER } else { BUS_NAME };
+        let owner = if slate { SLATE_DAEMON } else { BUS_NAME };
         if self.owner.send_replace(owner.to_owned()) == owner {
             return;
         }
@@ -307,36 +305,17 @@ impl Syncer {
         }
     }
 
-    /// Finds out who owns sync now, and keeps finding out in the background.
-    /// Returns once the first answer is in.
-    pub async fn follow_owner(self: &Arc<Self>) {
-        let watched = async {
-            let dbus = zbus::fdo::DBusProxy::new(&self.connection).await?;
-            // Subscribed before asking, so no change falls in between.
-            let changes = dbus
-                .receive_name_owner_changed_with_args(&[(0, SLATE_OWNER)])
-                .await?;
-            let owned = dbus
-                .name_has_owner(zbus::names::BusName::try_from(SLATE_OWNER)?)
-                .await?;
-            zbus::Result::Ok((owned, changes))
-        };
-        match watched.await {
-            Ok((owned, mut changes)) => {
-                self.set_owner(owned).await;
-                let syncer = Arc::clone(self);
-                tokio::spawn(async move {
-                    while let Some(change) = changes.next().await {
-                        if let Ok(args) = change.args() {
-                            syncer.set_owner(args.new_owner.is_some()).await;
-                        }
-                    }
-                });
+    /// Takes who owns sync from whether Slate's daemon is on the bus, now
+    /// and from then on.
+    pub async fn follow_owner(self: &Arc<Self>, mut slate: watch::Receiver<bool>) {
+        self.set_owner(*slate.borrow_and_update()).await;
+        let syncer = Arc::clone(self);
+        tokio::spawn(async move {
+            while slate.changed().await.is_ok() {
+                let owned = *slate.borrow_and_update();
+                syncer.set_owner(owned).await;
             }
-            Err(error) => {
-                tracing::warn!(%error, "cannot tell whether Slate's daemon runs; syncing here");
-            }
-        }
+        });
     }
 
     /// Runs passes when they are due, for as long as the task lives.
@@ -506,7 +485,7 @@ fn wire_conflict(
     }
 }
 
-type Events = Pin<Box<dyn Stream<Item = ()> + Send>>;
+pub(crate) type Events = Pin<Box<dyn Stream<Item = ()> + Send>>;
 
 /// Each time NetworkManager says the machine is online.
 async fn network_up(system: Option<&Connection>) -> Events {
@@ -523,7 +502,7 @@ async fn network_up(system: Option<&Connection>) -> Events {
 }
 
 /// Each time the machine wakes from sleep.
-async fn resumed(system: Option<&Connection>) -> Events {
+pub(crate) async fn resumed(system: Option<&Connection>) -> Events {
     let stream = async {
         let login = Login1Proxy::new(system?).await.ok()?;
         login.receive_prepare_for_sleep().await.ok()

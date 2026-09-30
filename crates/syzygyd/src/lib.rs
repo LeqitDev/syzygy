@@ -19,6 +19,8 @@
 mod accounts;
 mod bus;
 mod catalog;
+mod names;
+mod reminders;
 mod sync;
 mod wire;
 mod worker;
@@ -72,6 +74,8 @@ pub struct Options {
     /// Whether to follow NetworkManager and logind on the system bus, to sync
     /// when the network comes up and the machine wakes.
     pub follow_system: bool,
+    /// Where the daemon keeps its own state: which reminders fired.
+    pub state: PathBuf,
 }
 
 impl Options {
@@ -95,6 +99,9 @@ impl Options {
             sync_interval: Duration::from_mins(5),
             sync_after_write: Duration::from_secs(10),
             follow_system: true,
+            state: dirs::state_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("syzygy"),
         }
     }
 }
@@ -148,6 +155,7 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
         &options,
     ));
     let syncer = Syncer::new(connection.clone(), worker.clone(), &options, pass_accounts);
+    let reminders = reminders::Reminders::new(connection.clone(), worker.clone(), &options.state);
     let shared = Shared {
         worker: worker.clone(),
         syncer: Arc::clone(&syncer),
@@ -169,6 +177,9 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
         };
         server.at(OBJECT_PATH, accounts).await?;
         server.at(OBJECT_PATH, bus::Sync(shared.clone())).await?;
+        server
+            .at(OBJECT_PATH, bus::Reminders(Arc::clone(&reminders)))
+            .await?;
         zbus::Result::Ok(())
     };
     exported.await?;
@@ -182,7 +193,9 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
     ));
 
     // Who owns sync is settled before the first scheduled pass could run.
-    syncer.follow_owner().await;
+    let slate_daemon = names::follow(connection, names::SLATE_DAEMON).await;
+    let slate_app = names::follow(connection, names::SLATE_APP).await;
+    syncer.follow_owner(slate_daemon.clone()).await;
     let system = if options.follow_system {
         match Connection::system().await {
             Ok(system) => Some(system),
@@ -194,11 +207,15 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
     } else {
         None
     };
-    let scheduler =
-        tokio::spawn(syncer.schedule(options.sync_interval, options.sync_after_write, system));
+    let scheduler = tokio::spawn(syncer.schedule(
+        options.sync_interval,
+        options.sync_after_write,
+        system.clone(),
+    ));
+    let reminding = tokio::spawn(reminders.run(slate_daemon, slate_app, system));
 
     Ok(Service {
-        tasks: vec![follower, scheduler],
+        tasks: vec![follower, scheduler, reminding],
         stopped,
         _watches: [calendar_watch, contact_watch],
     })

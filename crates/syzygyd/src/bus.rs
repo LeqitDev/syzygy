@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::{DateTime, NaiveDate, Utc};
 use syzygy_proto::{
     Account, AccountStatus, Collection, CollectionKind, Conflict, ContactSummary, Error, Item,
-    ItemRef, Occurrence, Provider, TodoSummary,
+    ItemRef, Occurrence, Provider, Reminder, TodoSummary,
 };
 use zbus::object_server::SignalEmitter;
 
@@ -656,4 +656,35 @@ async fn series(
 fn date_argument(text: &str) -> Result<NaiveDate, Error> {
     wire::parse_date(text)
         .ok_or_else(|| Error::InvalidArgument(format!("“{text}” is not a date (YYYY-MM-DD)")))
+}
+
+/// `Reminders1`.
+pub struct Reminders(pub(crate) Arc<crate::reminders::Reminders>);
+
+#[zbus::interface(name = "io.github.leqitdev.Syzygy.Reminders1")]
+impl Reminders {
+    async fn upcoming(&self, hours: u32) -> Result<Vec<Reminder>, Error> {
+        self.0.upcoming(hours).await
+    }
+
+    async fn snooze(&self, id: String, seconds: u32) -> Result<(), Error> {
+        self.0.snooze(&id, seconds).await
+    }
+
+    async fn dismiss(&self, id: String) -> Result<(), Error> {
+        self.0.dismiss(&id).await
+    }
+
+    /// A reminder went off.
+    #[zbus(signal)]
+    pub async fn fired(emitter: &SignalEmitter<'_>, reminder: &Reminder) -> zbus::Result<()>;
+
+    /// Someone clicked a reminder's notification.
+    #[zbus(signal)]
+    pub async fn activated(emitter: &SignalEmitter<'_>, reminder: &Reminder) -> zbus::Result<()>;
+
+    #[zbus(property)]
+    fn active(&self) -> bool {
+        self.0.active()
+    }
 }

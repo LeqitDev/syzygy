@@ -158,6 +158,25 @@ enum Command {
         #[arg(value_enum)]
         side: Side,
     },
+    /// List the reminders due in the next hours.
+    Reminders {
+        /// How far ahead to look.
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+    },
+    /// Put a reminder off.
+    Snooze {
+        /// Its id, as `reminders` printed it.
+        id: String,
+        /// For how many minutes.
+        #[arg(default_value_t = 10)]
+        minutes: u64,
+    },
+    /// Have a reminder not go off again.
+    Dismiss {
+        /// Its id, as `reminders` printed it.
+        id: String,
+    },
     /// Print changes as syzygyd announces them, until interrupted.
     Watch,
 }
@@ -230,18 +249,7 @@ async fn run(command: Command) -> Result<(), Error> {
             collection,
             uid,
             if_revision,
-        } => match kind {
-            Kind::Calendar => {
-                client
-                    .remove_calendar_item(&collection, &uid, &if_revision)
-                    .await
-            }
-            Kind::Book => {
-                client
-                    .remove_contact_item(&collection, &uid, &if_revision)
-                    .await
-            }
-        },
+        } => rm(&client, kind, &collection, &uid, &if_revision).await,
         Command::NewCollection { kind, name, color } => {
             let kind = kind.into();
             let id = client
@@ -292,6 +300,12 @@ async fn run(command: Command) -> Result<(), Error> {
             }
             Side::Remote => client.take_remote(kind.into(), &collection, &href).await,
         },
+        Command::Reminders { hours } => reminders(&client, hours).await,
+        Command::Snooze { id, minutes } => {
+            let by = std::time::Duration::from_secs(minutes.saturating_mul(60));
+            client.snooze_reminder(&id, by).await
+        }
+        Command::Dismiss { id } => client.dismiss_reminder(&id).await,
         Command::Watch => watch(&client).await,
     }
 }
@@ -329,6 +343,37 @@ async fn put(
         }
     };
     println!("{revision}");
+    Ok(())
+}
+
+async fn rm(
+    client: &Client,
+    kind: Kind,
+    collection: &str,
+    uid: &str,
+    if_revision: &str,
+) -> Result<(), Error> {
+    match kind {
+        Kind::Calendar => {
+            client
+                .remove_calendar_item(collection, uid, if_revision)
+                .await
+        }
+        Kind::Book => {
+            client
+                .remove_contact_item(collection, uid, if_revision)
+                .await
+        }
+    }
+}
+
+async fn reminders(client: &Client, hours: u32) -> Result<(), Error> {
+    for reminder in client.upcoming_reminders(hours).await? {
+        println!(
+            "{}\t{}\t{}",
+            reminder.fires_at, reminder.id, reminder.summary
+        );
+    }
     Ok(())
 }
 
@@ -475,6 +520,12 @@ async fn watch(client: &Client) -> Result<(), Error> {
                 }
             }
             Change::SyncOwner(owner) => println!("sync owner {owner}"),
+            Change::ReminderFired(reminder) => {
+                println!("reminder {}\t{}", reminder.id, reminder.summary);
+            }
+            Change::ReminderActivated(reminder) => {
+                println!("reminder clicked {}\t{}", reminder.id, reminder.summary);
+            }
             Change::Items {
                 collection,
                 added,
