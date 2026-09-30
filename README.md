@@ -30,8 +30,8 @@ The design and the phased plan are in [`docs/design.md`](docs/design.md).
 ## For app developers
 
 - [`docs/client-guide.md`](docs/client-guide.md): using syzygy from a Rust app
-  through `syzygy-client`: reading, watching for changes, writing safely, series,
-  accounts and reminders.
+  through `syzygy-client`: views that keep themselves current, events, tasks and
+  contacts edited field by field, series by scope, accounts and reminders.
 - [`docs/dbus-api.md`](docs/dbus-api.md): the D-Bus interfaces, for clients in any
   language, with [`data/io.github.leqitdev.Syzygy.xml`](data/io.github.leqitdev.Syzygy.xml)
   to generate bindings from.

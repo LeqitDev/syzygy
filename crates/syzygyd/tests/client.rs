@@ -487,6 +487,14 @@ async fn this_and_following_splits_the_series() {
     let client = &harness.client;
     let occurrences = weekly(client).await;
 
+    // An edit that changes nothing doesn't split the series either.
+    let before = stored(&harness, "calendars/personal/weekly.ics");
+    client
+        .edit_occurrence(&occurrences[2], Scope::ThisAndFollowing, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(stored(&harness, "calendars/personal/weekly.ics"), before);
+
     client
         .edit_occurrence(&occurrences[2], Scope::ThisAndFollowing, |event| {
             event.summary = "Later sync".into();

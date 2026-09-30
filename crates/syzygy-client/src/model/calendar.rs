@@ -109,6 +109,17 @@ impl Client {
                     .await
             }
             Scope::ThisAndFollowing => {
+                // An edit that changes nothing writes nothing, a split
+                // included.
+                let local = self.local_timezone().await?;
+                let item = self.calendar_item(calendar, uid).await?;
+                let file = File::read(&item, calendar, uid)?;
+                let view = event_from(&file.instance(instant, local), series_repeat(&file.master));
+                let mut edited = view.clone();
+                edit(&mut edited);
+                if edited == view {
+                    return Ok(());
+                }
                 // Split once: an edit that meets a conflict is made again on
                 // the new series, not split again.
                 let successor = retry!(async {

@@ -93,6 +93,10 @@ COSMIC is the only target desktop.
    so any app can link them. `syzygyd` and `syzygyctl` are GPL-3.0-or-later.
    - Every file carries an SPDX header, and the texts are in `LICENSES/`.
    - No MPL Exhibit B notice goes on the MPL crates.
+10. **`syzygy-client`'s types are its own.** cosmic-pim-core is a private dependency of
+    its `model` feature, used to parse and patch items, and none of its types appear in
+    the API. cosmic-pim makes no stability promise, and a new major version of it must
+    not be a breaking change for every app.
 
 ## Architecture
 
@@ -125,7 +129,7 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
 | Path | What |
 |---|---|
 | `crates/syzygy-proto` | Names, object paths, wire structs, the error enum, zbus proxies |
-| `crates/syzygy-client` | Typed async API and a change stream. Feature `model` parses items into cosmic-pim's types. Examples in `examples/` |
+| `crates/syzygy-client` | Typed async API, a change stream and views that keep themselves current. Feature `model` reads and edits whole items as syzygy's own types. Examples in `examples/` |
 | `crates/syzygyd` | The daemon: lib + main, so tests can drive it in-process |
 | `crates/syzygyctl` | Command-line client for looking and watching |
 | `crates/syzygy-launcher` | pop-launcher plugins for the COSMIC launcher: `agenda`, `todo`, `who` |
@@ -173,7 +177,8 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
   - `Client::connect()`;
   - typed calls (`When` is a date, a zoned time or a floating time);
   - `changes()` as one stream;
-  - an `ItemModel` behind the `model` feature.
+  - an `ItemModel` behind the `model` feature (replaced after Phase 6 by the client's
+    own types).
 - [x] `syzygyctl`: `collections`, `agenda`, `todos`, `contacts`, `item`, `watch`
 - [x] D-Bus service file, systemd user unit (`Type=dbus`, on demand), NixOS module
 - [x] **Gate:** `crates/syzygyd/tests/read.rs` on a private bus with temporary
@@ -236,8 +241,8 @@ What changed from the plan:
       `Update(kind, id, name, color)`.
 - [x] **Client:** typed calls for all of the above. With `model`, `ItemModel::with_event`,
       `with_todo` and `with_contact` edit through cosmic-pim's patchers, and
-      `new_event`, `new_todo` and `new_contact` make new files. `syzygyctl` gains `put`,
-      `rm` and `new-collection`.
+      `new_event`, `new_todo` and `new_contact` make new files (replaced after Phase 6).
+      `syzygyctl` gains `put`, `rm` and `new-collection`.
 - [x] **Gate:** `crates/syzygyd/tests/write.rs`:
   - [x] a created item is on disk and in `Get` byte for byte, is in `Occurrences`
         before the call answers, and is announced once;
@@ -530,6 +535,68 @@ What changed from the plan:
   calendar app to show one event.
 - **Text is English**, as with the reminders.
 - **The Flatpak sample app and the time applet's agenda moved to Phase 7.**
+
+### After Phase 6: a higher-level client
+
+Asked for on 2026-10-01: "can the client provide a more high level interface for
+contacts and calendar?" The user chose both an editing layer and self-updating views, and
+syzygy's own types over cosmic-pim's. All of it is in `syzygy-client`, over the existing
+bus.
+
+- [x] **Own types** (feature `model`): `Event`, `Todo`, `Contact`, `Group`, `Photo`,
+      `Time` (the stored form, with its timezone), `Repeat` and `Recurrence`,
+      `Attendee`, `Labeled`, `Address`, `Birthday`, `Scope`.
+  - Writing never builds a cosmic-pim value from an own one. It applies the fields that
+    differ between what was read and what the app made of it onto the item as
+    cosmic-pim reads it now, and cosmic-pim's patchers write the file.
+  - Entries carry where they came from, privately: a `Labeled` its line's parameters,
+    group and exact preference, an `Attendee` its line. So an entry left alone goes back
+    as it was, however the list around it was reordered.
+- [x] **Editing calls:**
+  - tasks: `todo`, `create_todo`, `edit_todo`, `set_todo_done`, `remove_todo`;
+  - contacts: `contact`, `create_contact`, `edit_contact`, `remove_contact`;
+  - groups: `group`, `create_group`, `edit_group`;
+  - photos: `contact_photo`, `set_contact_photo`, `remove_contact_photo`;
+  - events: `event`, `event_at`, `create_event`, `edit_event`, `remove_event`, and by
+    `Scope`: `edit_occurrence`, `remove_occurrence`, `revert_occurrence`.
+
+  An edit is a closure over the item as it is now. A write refused with `Conflict` is
+  read again and made again, up to five times. An edit that changes nothing writes
+  nothing.
+- [x] **Moving a series moves what hangs off it.** `Scope::All` carries an instance's
+      changes onto the series, times as a shift. EXDATEs and overrides' RECURRENCE-IDs
+      move with the series, as cosmic-pim's `Store::save_series` does on disk, redone on
+      text. Every old override goes before any moved one is written, so a shift by one
+      interval can't land one on its neighbour.
+- [x] **Views** (no feature): `watch_agenda`, `watch_todos`, `watch_contacts` and
+      `watch_collections`, each a stream of whole listings. A view subscribes before its
+      first read, takes a burst of changes as one listing, and needs no cosmic-pim. The
+      agenda comes by day, all-day first, then by start.
+- [x] **Gate:** `crates/syzygyd/tests/client.rs`, 19 tests against the daemon:
+  - [x] create, read, edit and remove for tasks, contacts and events;
+  - [x] an edit keeps what the types don't carry: a VTIMEZONE, vendor lines, an
+        override, a labelled group, a photo;
+  - [x] a write refused for a conflict is made again on what is there now;
+  - [x] each scope, for editing and removing;
+  - [x] a moved series keeps its override attached and its excluded instance excluded,
+        also when moved by exactly one interval;
+  - [x] groups and photos;
+  - [x] each view gives its first listing, a new one after a change it covers, and none
+        for one it doesn't.
+
+  Every future the client returns is `Send`, which a compile-time test checks.
+
+What changed from the plan:
+
+- **No async-closure retry helper.** Futures of async closures that borrow their
+  captures are not `Send` as rustc checks them today, so `retry!` is a macro over async
+  blocks.
+- **cosmic-pim's patchers re-spell a few lines an edit didn't touch.** They stamp
+  DTSTAMP and LAST-MODIFIED, lowercase a vCard `TYPE`, write CATEGORIES sorted, and write
+  RRULE parts in calcard's order. The values are kept. It is what Slate's own saves do
+  too, and the tests expect it.
+- **Removing a labelled entry leaves it on the card**, as cosmic-pim's patcher does:
+  grouped lines are only ever edited in place.
 
 ### Phase 7: optional
 - [ ] Propose a suite-wide sync-owner bus name to cosmic-pim, so that Slate, Circle and

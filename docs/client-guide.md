@@ -36,18 +36,25 @@ else: no filesystem access, keyring or network for its calendar data.
   events, tasks, or both.
 - **Items** are events, tasks and contacts, named by the collection they live in and
   their UID.
-- **Items travel as text.** Reading an item gives you the whole file that holds it,
-  byte for byte (iCalendar or vCard), with a **revision**, a hash of those bytes. You
-  write an item by sending the whole new text with the revision you read. There's no
-  field-by-field wire model to lose what it doesn't know about. The `model` feature
-  parses and edits the text with cosmic-pim's own model, keeping the rest intact.
-- **One file, several items.** A series and the overrides of its instances always share
-  one file, and some servers keep several tasks in one. So you pick your item out by
-  UID, and a revision belongs to the file.
-- **Time.** Listings give times as `When`:
+- **Two levels.** Listings give small summaries: `Occurrence`, `TodoSummary`,
+  `ContactSummary`. With the `model` feature, the client also reads and edits whole items
+  field by field, as syzygy's own `Event`, `Todo` and `Contact`. An edit changes the lines
+  of the fields it changed and leaves every other byte of the file as it was, including
+  what those types don't carry.
+- **Items travel as text.** Underneath, the bus carries each item as the whole file that
+  holds it, byte for byte (iCalendar or vCard), with a **revision**, a hash of those
+  bytes. Every write names the revision it was made from, and is refused if the file
+  changed since. The `model` calls handle all of this for you; [Files and
+  revisions](#files-and-revisions) is for apps that bring their own iCalendar or vCard
+  handling.
+- **Time.** Listings give times as `When`, as the user sees them:
   - `When::Date`: an all-day date;
   - `When::Zoned`: a moment, with the offset of the zone syzygyd reads dates in;
   - `When::Floating`: a wall-clock time that means the same wherever the viewer is.
+
+  Whole items give `Time`, as the item stores it, with its own timezone: an event set
+  in Athens stays in Athens when a user in Berlin edits it. `Client::local_timezone`
+  gives the zone syzygyd reads dates in, for times the user means as local.
 
   Date ranges are local dates, `from` inclusive, `to` exclusive.
 - **Filters.** Calls that take a list of collection ids read all collections when the
@@ -68,15 +75,18 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 - **Rust 1.98.1 or newer** (edition 2024), like cosmic-pim.
-- **The `model` feature** is optional. It pulls in `cosmic-pim-core` 2 from crates.io to
-  parse and edit items with cosmic-pim's model types. Without it you get the item text
-  and bring your own iCalendar and vCard handling. For its model types (`Todo`, `Event`,
-  `Contact`), depend on `cosmic-pim-core = "2"` yourself.
+- **The `model` feature** adds reading and editing whole items. Underneath, it parses and
+  patches them with cosmic-pim, which it builds, SQLite included. An applet that only
+  shows listings can leave it out: listings, views and the file-level calls need none of
+  it. cosmic-pim's types never appear in the API, so a new cosmic-pim doesn't break your
+  app.
 - **Tokio.** The client talks D-Bus through zbus built for tokio, so its calls must run
   inside a tokio runtime. A libcosmic app already has one. If something else in your
   app turns on zbus's default async-io backend too, zbus still uses tokio for its
-  sockets and tasks.
-- **chrono** types (`NaiveDate`, `DateTime`) appear in the API.
+  sockets and tasks. Every call's future is `Send`, so it can be spawned or handed to
+  iced.
+- **chrono** types (`NaiveDate`, `DateTime`) appear in the API, and `chrono_tz::Tz`,
+  re-exported as `syzygy_client::Tz`, with the `model` feature.
 
 Connect once, and clone the `Client` wherever it's needed; clones share the connection:
 
@@ -90,8 +100,8 @@ let client = Client::connect().await?;
 suits tests that run a private bus, as syzygy's own tests do.
 
 The repository has three runnable examples in `crates/syzygy-client/examples/`:
-`agenda` (the week ahead), `watch` (every change as it happens) and `edit` (create,
-rename and remove a task, with the `model` feature):
+`agenda` (the week ahead, kept current), `watch` (every change as it happens) and `edit`
+(create, edit, complete and remove a task, with the `model` feature):
 
 ```sh
 cargo run -p syzygy-client --example agenda
@@ -99,10 +109,46 @@ cargo run -p syzygy-client --example watch
 cargo run -p syzygy-client --features model --example edit
 ```
 
-## Reading
+## Showing data: views
+
+A view is a listing that keeps itself current. It's a stream: the first item is the
+listing as it is now, and another follows after each change to what it covers, whoever
+made it: your app, another one, a sync, or someone editing a file by hand.
 
 ```rust
 use chrono::{Days, Local};
+use futures_util::StreamExt;
+
+let today = Local::now().date_naive();
+let mut agenda = client.watch_agenda(today, today + Days::new(7), &[]).await?;
+while let Some(listing) = agenda.next().await {
+    let occurrences = listing?; // Arc<[Occurrence]>
+    // Show them.
+}
+```
+
+| View | Listing | Covers |
+|---|---|---|
+| `watch_agenda(from, to, calendars)` | `Occurrence` | the events in those calendars, and the timezone |
+| `watch_todos(calendars)` | `TodoSummary` | the tasks in those calendars, and the timezone |
+| `watch_contacts(books)` | `ContactSummary` | the cards in those address books |
+| `watch_collections()` | `Collection` | calendars and address books coming, going, or being renamed |
+
+- **The agenda** comes in an agenda's order: by the day each occurrence starts on,
+  all-day ones first within a day, then by start.
+- Each view subscribes before its first read, so nothing that happens in between is
+  missed.
+- A burst of changes, such as a sync pass, gives one listing, not one per change.
+- A listing is shared (`Arc<[T]>`), so it is cheap to pass around, as in an iced
+  message. Keep the latest; there's no patching to do.
+- A listing that fails, say while syzygyd restarts, comes as an `Err`, and the view goes
+  on to the next change. The stream ends only if the bus connection does.
+- To look at another range, drop the view and make a new one. With iced, a subscription
+  keyed by the range does exactly that.
+
+## Reading once
+
+```rust
 use syzygy_client::{CollectionKind, When};
 
 // Calendars first, then address books, each sorted by name.
@@ -115,41 +161,192 @@ for collection in client.collections().await? {
 }
 
 // Occurrences in the week ahead, in every calendar.
-let today = Local::now().date_naive();
 for occurrence in client.occurrences(today, today + Days::new(7), &[]).await? {
     if let When::Date(day) = occurrence.start {
         println!("{day}: {} (all day)", occurrence.summary);
     }
 }
 
-// Open tasks in one calendar.
-for todo in client.todos(&["personal"]).await? {
-    println!("{} due {:?}", todo.summary, todo.due);
-}
-
-// Contacts: all of them, or a search.
+// Tasks in one calendar, and a contact search.
+let todos = client.todos(&["personal"]).await?;
 let found = client.search_contacts("ada", &[]).await?;
-
-// The file behind an item, and its revision.
-let item = client.calendar_item("personal", "dentist").await?;
-println!("{} bytes at revision {}", item.text.len(), item.revision);
 ```
 
-- **Occurrences** come sorted all-day first, then by start. That suits one day's view.
-  For several days, sort by day yourself; a stable sort keeps all-day ones first within
-  each day. The `agenda` example does this.
-- An occurrence of a series carries `recurrence_id`, the instance's original start, which
-  the [series calls](#recurring-events) take.
-- Each occurrence, task and contact carries the `revision` of its file, so you can write
-  right after listing without a `calendar_item` round trip. You still need the item's
-  text, though.
+- **Occurrences** from `occurrences` come all-day first, then by start. That suits one
+  day. For several, sort by `occurrence.start.date()` first, or use `watch_agenda`,
+  which does.
+- An occurrence of a series carries `recurrence_id`, the instance's original start,
+  which the [recurring event calls](#recurring-events) take.
 - `todos` returns unfinished tasks first, then by due date and priority.
 - `contacts` includes groups (`is_group`); `search_contacts` leaves them out.
 
-## Staying current
+## Editing
 
-`changes()` is one stream of everything syzygyd announces. Subscribe **before** your
-first read, so nothing that happens in between is missed:
+With the `model` feature, events, tasks and contacts are read whole and edited field by
+field:
+
+```rust
+let todo = client.todo("personal", "plants").await?;
+
+client
+    .edit_todo("personal", "plants", |todo| {
+        todo.summary = "Water the tomatoes".into();
+        todo.priority = Some(1);
+    })
+    .await?;
+```
+
+- **An edit is a closure.** It gets the item as the file has it now and changes what it
+  will. Only the fields it changed are written, over what the file holds then; every
+  other line stays as it was.
+- **Conflicts are handled for you.** If someone else changes the file between the read
+  and the write, whether another app, a sync or an editor, the write is refused, the
+  item is read again, and the closure runs again on what is there now. So a closure
+  should set fields, not count on running once. After five refusals in a row the call
+  gives up with `Error::Conflict`.
+- **An edit that changes nothing writes nothing.**
+- **An editor form** that holds a copy while the user works should set the fields the
+  user changed, so a change someone else made meanwhile to another field survives:
+
+  ```rust
+  // `opened` is the event as the editor opened it, `form` what the user made of it.
+  client
+      .edit_event("personal", &uid, |event| {
+          if form.summary != opened.summary {
+              event.summary.clone_from(&form.summary);
+          }
+          if form.location != opened.location {
+              event.location.clone_from(&form.location);
+          }
+      })
+      .await?;
+  ```
+
+  Setting the whole value (`*event = form.clone()`) works too, but writes back every
+  field as the form had it.
+
+**Creating.** Build the item and hand it over. It gets a fresh UID, which the call
+returns, in a file of its own:
+
+```rust
+use syzygy_client::{Event, Time, Todo};
+
+let tz = client.local_timezone().await?;
+let start = today.and_hms_opt(15, 0, 0).unwrap();
+let mut dentist = Event::new(
+    "Dentist",
+    Time::Zoned(start, tz),
+    Time::Zoned(start + chrono::Duration::hours(1), tz),
+);
+dentist.alarms = vec![chrono::Duration::minutes(-15)];
+let uid = client.create_event("personal", &dentist).await?;
+
+let uid = client.create_todo("personal", &Todo::new("Try syzygy")).await?;
+```
+
+**The calls:**
+
+| | Read | Create | Edit | Remove |
+|---|---|---|---|---|
+| Events | `event`, `event_at` | `create_event` | `edit_event`, `edit_occurrence` | `remove_event`, `remove_occurrence` |
+| Tasks | `todo` | `create_todo` | `edit_todo`, `set_todo_done` | `remove_todo` |
+| Contacts | `contact` | `create_contact` | `edit_contact` | `remove_contact` |
+| Groups | `group` | `create_group` | `edit_group` | `remove_contact` |
+
+- `set_todo_done(calendar, uid, done)` marks a task done or reopens it. Status,
+  completion time and percentage change together, since apps disagree about which one
+  they read.
+- A removal takes only the item. Its file goes too, unless other items share it.
+- A feed subscription, or a directory the user can't write, is read-only
+  (`Collection::read_only`). Writes to it are refused with `Error::ReadOnly`.
+
+## Recurring events
+
+`event(calendar, uid)` gives a whole series, as its first occurrence and its rule show
+it. `event_at(&occurrence)` gives what one occurrence shows when opened: that instance,
+with any edit made to it alone, and the series' rule in `repeat`.
+
+A calendar app's "which occurrences?" choice is a `Scope`:
+
+| The user wants to | Call |
+|---|---|
+| edit this occurrence | `edit_occurrence(&occurrence, Scope::This, …)` |
+| edit this and all following | `edit_occurrence(&occurrence, Scope::ThisAndFollowing, …)` |
+| edit all of them | `edit_occurrence(&occurrence, Scope::All, …)` |
+| delete this occurrence | `remove_occurrence(&occurrence, Scope::This)` |
+| delete this and all following | `remove_occurrence(&occurrence, Scope::ThisAndFollowing)` |
+| delete the whole series | `remove_occurrence(&occurrence, Scope::All)` |
+| undo an edit to one occurrence | `revert_occurrence(&occurrence)` |
+
+```rust
+use chrono::Duration;
+use syzygy_client::{Scope, Time};
+
+fn later(time: Time) -> Time {
+    match time {
+        Time::Zoned(at, zone) => Time::Zoned(at + Duration::hours(1), zone),
+        Time::Floating(at) => Time::Floating(at + Duration::hours(1)),
+        date => date,
+    }
+}
+
+// This occurrence and every other one, an hour later.
+client
+    .edit_occurrence(&occurrence, Scope::All, |event| {
+        event.start = later(event.start);
+        event.end = later(event.end);
+    })
+    .await?;
+```
+
+- The closure gets the occurrence as `event_at` gives it, whatever the scope.
+- **`This`** saves the edit as the instance's own. Changing `repeat` is refused with
+  `InvalidArgument`: one instance can't repeat.
+- **`ThisAndFollowing`** ends the series before the instance, starts a new one there
+  with a UID of its own, and edits that. From the first instance, it edits the whole
+  series.
+- **`All`** edits the series. A changed field changes for every instance, and a changed
+  time moves every instance by as much. Instances edited alone keep their own changes
+  and move along. Excluded instances stay excluded.
+- A one-off event is edited or removed whatever the scope.
+
+## Contacts
+
+A `Contact` has a name in parts, emails, phones and web addresses as `Labeled` entries
+(value, `kinds` such as `home`, `work` or `cell`, and whether it's `preferred`), postal
+addresses, organisation and departments, title, note, birthday (with or without the
+year) and categories.
+
+```rust
+use syzygy_client::{Contact, Labeled};
+
+let mut ada = Contact::new("Ada Lovelace");
+ada.emails.push(Labeled::with_kinds("ada@example.org", &["work"]));
+let uid = client.create_contact("personal", &ada).await?;
+
+client
+    .edit_contact("personal", &uid, |contact| {
+        contact.phones.push(Labeled::with_kinds("+44 20 1234", &["cell"]));
+    })
+    .await?;
+```
+
+- An entry read from a card keeps its line's parameters when it goes back. An entry from
+  a labelled group (Apple's `item1.EMAIL` with an `item1.X-ABLabel`) is changed in place,
+  label and all. Removing one from the list leaves it on the card, as cosmic-pim does.
+- **Groups** are cards of their own. `group(book, uid)` gives a `Group`, its name and its
+  members' UIDs. `create_group` and `edit_group` make and change them. Members named some
+  other way than by UID, such as by email address, aren't listed and are kept. `contact`
+  refuses a group, and `group` a person, with `InvalidArgument`.
+- **Photos** aren't part of `Contact`, since they can be large. `contact_photo` gives one
+  as bytes or a URI (which it doesn't fetch), `set_contact_photo(book, uid, bytes,
+  "image/jpeg")` sets one, and `remove_contact_photo` removes it.
+
+## Staying current by hand
+
+Views cover what most apps show. For anything else, `changes()` is one stream of
+everything syzygyd announces. Subscribe **before** your first read, so nothing that
+happens in between is missed:
 
 ```rust
 use futures_util::StreamExt;
@@ -181,101 +378,35 @@ while let Some(change) = changes.next().await {
   against each other. For example, the `Items` a sync pass brought can arrive before its
   `Synced`.
 
-## Writing
+## Files and revisions
 
-Every write names the revision of the file it was made from, and syzygyd refuses it with
-`Error::Conflict` if the file has changed since. Then read again, make your edit again
-on what's there now, and retry. Nobody's change is overwritten unseen, whether it came
-from another app, a sync, or an editor.
-
-**Editing with the `model` feature.** `ItemModel` parses an `Item` and writes an edit
-back through cosmic-pim's patchers. They change the lines the model covers and leave
-every other byte of the file alone: vendor properties, parameters, components it
-doesn't know.
+Below the `model` calls is the level the bus itself works at. It's for apps that bring
+their own iCalendar or vCard handling, and it needs no `model` feature.
 
 ```rust
-use syzygy_client::{Client, Error, ItemModel};
-
-/// Renames a task, and returns the file's new revision.
-async fn rename(client: &Client, calendar: &str, uid: &str, to: &str) -> Result<String, Error> {
-    let mut attempts = 3;
-    loop {
-        let item = client.calendar_item(calendar, uid).await?;
-        let mut todo = item
-            .todo(calendar, uid)
-            .ok_or_else(|| Error::NotFound(format!("no task {uid}")))?;
-        todo.summary = to.into();
-        let text = item.with_todo(&todo);
-        match client
-            .put_calendar_item(calendar, uid, &text, Some(&item.revision))
-            .await
-        {
-            Err(Error::Conflict(_)) if attempts > 1 => attempts -= 1,
-            result => return result,
-        }
-    }
-}
+// The file behind an item, and its revision.
+let item = client.calendar_item("personal", "dentist").await?;
+println!("{} bytes at revision {}", item.text.len(), item.revision);
 ```
 
-`ItemModel` has `events` (the event and its overrides), `todo` and `contact` to read,
-and `with_event`, `with_todo` and `with_contact` to write.
-
-**Creating.** Build the item with cosmic-pim's `draft` constructors, which give it a
-fresh UID. Turn it into a file's text with `new_event`, `new_todo` or `new_contact`,
-and put it with no revision. A create is refused with `Conflict` if the UID is
-already there.
-
-```rust
-use cosmic_pim_core::model::Todo;
-use syzygy_client::new_todo;
-
-let mut todo = Todo::draft("personal");
-todo.summary = "Try syzygy".into();
-let revision = client
-    .put_calendar_item("personal", &todo.uid, &new_todo(&todo), None)
-    .await?;
-```
-
-**Without the model**, send any iCalendar or vCard text you make yourself. It must hold
-the UID you name, and no other UIDs than those already sharing the file.
-
-**Removing** also takes the revision: `remove_calendar_item(calendar, uid, &revision)`
-and `remove_contact_item(book, uid, &revision)`. Only the item goes. Its file goes too
-unless other items share it.
-
-Tasks live in calendars and use the same calls as events. Contacts use
-`put_contact_item` and `remove_contact_item`.
-
-A feed subscription, or a directory the user can't write, is read-only
-(`Collection::read_only`). Writes to it are refused with `Error::ReadOnly`.
-
-## Recurring events
-
-A calendar app's three "which occurrences?" choices map to calls that take the
-occurrence's `recurrence_id` and the file's revision:
-
-| The user wants to | Call | Returns |
-|---|---|---|
-| delete this occurrence | `exclude_occurrence` | the new revision |
-| delete this and all following | `truncate_series` | the new revision, or `None` if it was the first occurrence and the whole event is gone |
-| edit this and all following | `split_series` | the UID of a new series starting at this occurrence, or `None` if it was the first: edit the whole series. Read the new series with `calendar_item`, edit it, and put it |
-| undo an edit to one occurrence | `delete_override` | the new revision |
-
-```rust
-use syzygy_client::Occurrence;
-
-async fn delete_this_one(client: &Client, occurrence: &Occurrence) -> Result<(), Error> {
-    if let Some(instance) = occurrence.recurrence_id {
-        client
-            .exclude_occurrence(&occurrence.calendar, &occurrence.uid, instance, &occurrence.revision)
-            .await?;
-    }
-    Ok(())
-}
-```
-
-To edit one occurrence alone, add or change its override in the file, with
-`ItemModel::events` and `with_event`, and put it like any edit.
+- `calendar_item` and `contact_item` read an item's whole file. A series and the
+  overrides of its instances always share one file, and some servers keep several tasks
+  in one, so pick your item out by UID. A revision belongs to the file.
+- Each occurrence, task and contact in a listing carries the `revision` of its file, so
+  you can write right after listing. You still need the item's text, though.
+- `put_calendar_item(calendar, uid, text, Some(&revision))` and `put_contact_item` write
+  a whole file. `None` creates the item, and is refused with `Conflict` if the UID is
+  already there. The text must hold the UID you name, and no other UIDs than those
+  already sharing the file.
+- `remove_calendar_item(calendar, uid, &revision)` and `remove_contact_item` remove an
+  item.
+- A write refused with `Error::Conflict` means the file changed since your revision: read
+  again, make your edit again on what's there now, and retry. Nobody's change is
+  overwritten unseen.
+- For series there are `exclude_occurrence`, `truncate_series`, `split_series` and
+  `delete_override`, which take an occurrence's `recurrence_id` and the file's revision.
+  Moving a series with `put_calendar_item` means moving its overrides' RECURRENCE-IDs
+  and its EXDATEs too; see [`dbus-api.md`](dbus-api.md#calendar1-events-and-date-ranges).
 
 ## Collections
 
@@ -357,10 +488,10 @@ Every call returns `syzygy_client::Error`:
 |---|---|
 | `ZBus` | The bus failed, or syzygyd couldn't be started |
 | `NotFound` | No such collection, item, account or reminder |
-| `InvalidArgument` | A malformed argument |
+| `InvalidArgument` | A malformed argument, or one that doesn't fit, such as a group asked for as a contact |
 | `InvalidData` | A stored file couldn't be read as what it should be |
 | `ReadOnly` | The collection, item or account can't be changed here |
-| `Conflict` | The file changed since your revision, or the UID to create exists: read again and retry |
+| `Conflict` | The file changed since your revision, or the UID to create exists: read again and retry. The `model` calls do this themselves, and give up after five tries |
 | `Failed` | Anything else, such as a store that couldn't be written or a server that couldn't be reached |
 
 The messages are English, for logs and developers. Word what you show users yourself.

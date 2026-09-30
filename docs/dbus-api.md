@@ -1,7 +1,8 @@
 # syzygy on D-Bus
 
 This is the contract `syzygyd` offers on the session bus, for a client in any language.
-Rust apps can use `syzygy-client` instead, which wraps all of it in typed calls; see
+Rust apps can use `syzygy-client` instead, which wraps all of it in typed calls, and adds
+field-by-field editing and listings that keep themselves current; see
 [`client-guide.md`](client-guide.md).
 
 The machine-readable interface description is
@@ -93,6 +94,14 @@ Signatures are D-Bus type strings. The struct types are spelled out in [Structs]
 | `DeleteOverride` | same | `s revision` | Drops an instance's override, so the series' own instance shows again |
 
 `recurrence_id` is an occurrence's `recurrence_id` as `Occurrences` gave it.
+
+**Moving a series is yours to do in full.** A `Put` that moves a series' `DTSTART` must
+move each override's `RECURRENCE-ID` and each `EXDATE` by the same amount. Both name
+instances by their original start, so left behind, an override stands beside an instance
+that no longer exists, and an excluded instance comes back. An override is keyed by its
+`RECURRENCE-ID`, so remove every old one before writing any moved one: moved by exactly
+one interval, an override lands on its neighbour's. `syzygy-client` does all of this in
+`edit_event` and `edit_occurrence`.
 
 | Property | Type | |
 |---|---|---|

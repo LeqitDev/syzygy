@@ -12,25 +12,36 @@
 //! let client = syzygy_client::Client::connect().await?;
 //! let october = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
 //! let november = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
-//! for occurrence in client.occurrences(october, november, &[]).await? {
-//!     println!("{:?} {}", occurrence.start, occurrence.summary);
-//! }
 //!
-//! let mut changes = client.changes().await?;
-//! while let Some(change) = changes.next().await {
-//!     println!("{change:?}");
+//! // The agenda as it is now, then again after every change to it.
+//! let mut agenda = client.watch_agenda(october, november, &[]).await?;
+//! while let Some(listing) = agenda.next().await {
+//!     for occurrence in listing?.iter() {
+//!         println!("{} {}", occurrence.start.date(), occurrence.summary);
+//!     }
 //! }
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Items travel as the verbatim iCalendar and vCard bytes they are stored as,
-//! each with a revision naming that version. With the `model` feature,
-//! [`Item`] can also be parsed into cosmic-pim's model types.
+//! With the `model` feature, events, tasks and contacts are also read and
+//! edited field by field, as syzygy's own `Event`, `Todo` and `Contact`
+//! types:
 //!
-//! The calls are those of `syzygy_proto`'s proxies, with the wire's strings
-//! parsed into dates, times and options; the proxies themselves are there for
-//! anything this crate doesn't cover.
+//! ```no_run
+//! # #[cfg(feature = "model")]
+//! # async fn demo(client: syzygy_client::Client) -> Result<(), syzygy_client::Error> {
+//! client
+//!     .edit_todo("personal", "plants", |todo| todo.summary = "Water the tomatoes".into())
+//!     .await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Only what an edit changed is written, and every other byte of the file
+//! stays as it was, including what these types don't carry. If another app
+//! or a sync changed the file in between, the edit is made again on what is
+//! there now.
 //!
 //! Every call fails with [`Error`]: `Error::ZBus` when the bus itself failed
 //! or `syzygyd` could not be started, and the other variants as `syzygyd`
@@ -38,17 +49,22 @@
 //!
 //! # What's here
 //!
+//! - **Views**, listings that keep themselves current: [`Client::watch_agenda`],
+//!   [`Client::watch_todos`], [`Client::watch_contacts`],
+//!   [`Client::watch_collections`].
 //! - **Reading:** [`Client::collections`], [`Client::occurrences`],
-//!   [`Client::todos`], [`Client::contacts`], [`Client::search_contacts`],
-//!   and the files behind items, [`Client::calendar_item`] and
-//!   [`Client::contact_item`].
-//! - **Staying current:** [`Client::changes`], one stream of every [`Change`],
-//!   whoever made it.
-//! - **Writing**, each write naming the revision it was made from:
-//!   [`Client::put_calendar_item`], [`Client::remove_calendar_item`],
-//!   [`Client::put_contact_item`], [`Client::remove_contact_item`].
-//! - **Series:** [`Client::exclude_occurrence`], [`Client::truncate_series`],
-//!   [`Client::split_series`], [`Client::delete_override`].
+//!   [`Client::todos`], [`Client::contacts`], [`Client::search_contacts`].
+//! - **Staying current by hand:** [`Client::changes`], one stream of every
+//!   [`Change`], whoever made it.
+//! - **With the `model` feature:**
+//!   - events: `event`, `event_at`, `create_event`, `edit_event`,
+//!     `remove_event`, and for the occurrences of a series, by `Scope`:
+//!     `edit_occurrence`, `remove_occurrence`, `revert_occurrence`;
+//!   - tasks: `todo`, `create_todo`, `edit_todo`, `set_todo_done`,
+//!     `remove_todo`;
+//!   - contacts: `contact`, `create_contact`, `edit_contact`,
+//!     `remove_contact`; groups: `group`, `create_group`, `edit_group`;
+//!     photos: `contact_photo`, `set_contact_photo`, `remove_contact_photo`.
 //! - **Collections:** [`Client::create_collection`],
 //!   [`Client::update_collection`], [`Client::subscribe`],
 //!   [`Client::delete_collection`].
@@ -57,9 +73,20 @@
 //!   [`Client::sync_status`], [`Client::conflicts`], and more.
 //! - **Reminders:** [`Client::upcoming_reminders`],
 //!   [`Client::snooze_reminder`], [`Client::dismiss_reminder`].
-//! - **With the `model` feature:** `ItemModel`, which reads and edits an
-//!   [`Item`] with cosmic-pim's model types and keeps what they don't cover,
-//!   and `new_event`, `new_todo` and `new_contact` for new items.
+//! - **Files:** items travel on the bus as the verbatim iCalendar and vCard
+//!   text they are stored as, with a revision naming that version.
+//!   [`Client::calendar_item`] and [`Client::contact_item`] read it;
+//!   [`Client::put_calendar_item`], [`Client::remove_calendar_item`],
+//!   [`Client::put_contact_item`] and [`Client::remove_contact_item`] write
+//!   it, each naming the revision it was made from; and
+//!   [`Client::exclude_occurrence`], [`Client::truncate_series`],
+//!   [`Client::split_series`] and [`Client::delete_override`] change series.
+//!   This is the level to work at with an iCalendar or vCard library of your
+//!   own, and what the `model` feature is built on.
+//!
+//! The calls are those of `syzygy_proto`'s proxies, with the wire's strings
+//! parsed into dates, times and options; the proxies themselves are there for
+//! anything this crate doesn't cover.
 //!
 //! The client runs on tokio, which zbus is built for here: make its calls
 //! inside a tokio runtime.
