@@ -7,9 +7,14 @@
 
 mod common;
 
-use chrono::NaiveDate;
-use common::fixtures::{day, fixtures};
-use syzygy_client::{Birthday, Contact, Error, Group, Labeled, Photo, Time, Todo, TodoStatus};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
+use common::fixtures::{day, fixtures, instant, utc};
+use syzygy_client::{
+    Birthday, Client, Contact, Error, Event, Freq, Group, Labeled, Occurrence, Photo, Recurrence,
+    Repeat, Scope, Time, Todo, TodoStatus, Tz, Until,
+};
+
+const WEEKLY: &str = "weekly@example.com";
 
 fn stored(harness: &common::Harness, relative: &str) -> String {
     std::fs::read_to_string(harness.data.path().join(relative)).unwrap()
@@ -298,4 +303,302 @@ async fn a_photo_is_read_set_and_removed() {
     assert_eq!(client.contact_photo("personal", &uid).await.unwrap(), None);
     // Nothing to remove is no error.
     client.remove_contact_photo("personal", &uid).await.unwrap();
+}
+
+fn berlin(text: &str) -> Time {
+    Time::Zoned(
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").unwrap(),
+        "Europe/Berlin".parse::<Tz>().unwrap(),
+    )
+}
+
+/// The weekly series' occurrences, and those of any series split off it, by
+/// start.
+async fn weekly(client: &Client) -> Vec<Occurrence> {
+    let mut occurrences: Vec<Occurrence> = client
+        .occurrences(day("2026-10-01"), day("2026-11-15"), &["personal"])
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.uid != "holiday")
+        .collect();
+    occurrences.sort_by_key(|o| instant(o.start));
+    occurrences
+}
+
+fn starts(occurrences: &[Occurrence]) -> Vec<DateTime<Utc>> {
+    occurrences.iter().map(|o| instant(o.start)).collect()
+}
+
+fn summaries(occurrences: &[Occurrence]) -> Vec<&str> {
+    occurrences.iter().map(|o| o.summary.as_str()).collect()
+}
+
+#[tokio::test]
+async fn an_event_is_created_read_edited_and_removed() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+
+    let mut dentist = Event::new(
+        "Dentist",
+        berlin("2026-10-07 15:00"),
+        berlin("2026-10-07 16:00"),
+    );
+    dentist.location = Some("Main Street 1".into());
+    dentist.alarms = vec![Duration::minutes(-15)];
+    let uid = client.create_event("personal", &dentist).await.unwrap();
+
+    assert_eq!(client.event("personal", &uid).await.unwrap(), dentist);
+    let listed = client
+        .occurrences(day("2026-10-07"), day("2026-10-08"), &["personal"])
+        .await
+        .unwrap();
+    let occurrence = listed.iter().find(|o| o.uid == uid).unwrap();
+    assert_eq!(instant(occurrence.start), utc("2026-10-07T13:00:00Z"));
+    assert_eq!(client.event_at(occurrence).await.unwrap(), dentist);
+
+    client
+        .edit_event("personal", &uid, |event| {
+            event.summary = "Dentist, check-up".into();
+        })
+        .await
+        .unwrap();
+    let edited = client.event("personal", &uid).await.unwrap();
+    assert_eq!(edited.summary, "Dentist, check-up");
+    assert_eq!(edited.location, dentist.location);
+
+    client.remove_event("personal", &uid).await.unwrap();
+    assert!(matches!(
+        client.event("personal", &uid).await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+/// Renaming a series keeps the VTIMEZONE, the vendor lines, the other
+/// client's PRODID and the instance edited alone.
+#[tokio::test]
+async fn a_series_edit_keeps_what_the_types_do_not_carry() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let series = client.event("personal", WEEKLY).await.unwrap();
+    assert_eq!(
+        series.repeat,
+        Repeat::Every(Recurrence {
+            freq: Freq::Weekly,
+            interval: 1,
+            until: Until::Count(4),
+        })
+    );
+
+    client
+        .edit_event("personal", WEEKLY, |event| {
+            event.summary = "Weekly sync, renamed".into();
+        })
+        .await
+        .unwrap();
+
+    let text = stored(&harness, "calendars/personal/weekly.ics");
+    for kept in [
+        "PRODID:-//Example Corp.//Weird Client 1.0//EN\r\n",
+        "X-WR-CALNAME:Personal\r\n",
+        "BEGIN:VTIMEZONE\r\n",
+        "X-VENDOR-THING;X-PARAM=1:keep me\r\n",
+        "SUMMARY:Weekly sync, moved\r\n",
+    ] {
+        assert!(text.contains(kept), "lost {kept:?} in {text}");
+    }
+    assert_eq!(
+        summaries(&weekly(client).await),
+        [
+            "Weekly sync, renamed",
+            "Weekly sync, moved",
+            "Weekly sync, renamed",
+            "Weekly sync, renamed"
+        ]
+    );
+}
+
+/// An occurrence opens as itself: the instance edited alone with its own
+/// time, another at its place in the series, both with the series' rule.
+#[tokio::test]
+async fn an_occurrence_opens_as_itself() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let occurrences = weekly(client).await;
+
+    let moved = client.event_at(&occurrences[1]).await.unwrap();
+    assert_eq!(moved.summary, "Weekly sync, moved");
+    assert_eq!(moved.start, berlin("2026-10-19 11:00"));
+    assert!(matches!(moved.repeat, Repeat::Every(_)));
+
+    let third = client.event_at(&occurrences[2]).await.unwrap();
+    assert!(third.summary.starts_with("Weekly sync with"));
+    assert_eq!(third.start, berlin("2026-10-26 09:00"));
+    assert_eq!(third.end, berlin("2026-10-26 09:30"));
+}
+
+#[tokio::test]
+async fn one_occurrence_is_edited_alone_and_reverted() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let occurrences = weekly(client).await;
+
+    client
+        .edit_occurrence(&occurrences[2], Scope::This, |event| {
+            event.summary = "Retro".into();
+        })
+        .await
+        .unwrap();
+    // The instance already edited alone is edited again, at its own time.
+    client
+        .edit_occurrence(&occurrences[1], Scope::This, |event| {
+            event.location = Some("Room 2".into());
+        })
+        .await
+        .unwrap();
+
+    let after = weekly(client).await;
+    assert_eq!(starts(&after), starts(&occurrences));
+    let names = summaries(&after);
+    assert_eq!(names[1], "Weekly sync, moved");
+    assert_eq!(names[2], "Retro");
+    assert_eq!(names[0], names[3]);
+    assert_eq!(after[1].location.as_deref(), Some("Room 2"));
+
+    let refused = client
+        .edit_occurrence(&after[2], Scope::This, |event| event.repeat = Repeat::Never)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::InvalidArgument(_))),
+        "{refused:?}"
+    );
+
+    client.revert_occurrence(&after[2]).await.unwrap();
+    assert_eq!(summaries(&weekly(client).await)[2], names[0]);
+}
+
+#[tokio::test]
+async fn this_and_following_splits_the_series() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let occurrences = weekly(client).await;
+
+    client
+        .edit_occurrence(&occurrences[2], Scope::ThisAndFollowing, |event| {
+            event.summary = "Later sync".into();
+        })
+        .await
+        .unwrap();
+
+    let after = weekly(client).await;
+    assert_eq!(starts(&after), starts(&occurrences));
+    assert_eq!(
+        summaries(&after)[1..],
+        ["Weekly sync, moved", "Later sync", "Later sync"]
+    );
+    assert_eq!(after[0].uid, WEEKLY);
+    assert_ne!(after[2].uid, WEEKLY);
+}
+
+/// Moving a series by an hour from one of its instances moves every instance,
+/// keeps the instance edited alone attached at its own time, and keeps an
+/// excluded instance excluded.
+#[tokio::test]
+async fn moving_a_series_moves_its_instances_along() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let occurrences = weekly(client).await;
+    client
+        .remove_occurrence(&occurrences[3], Scope::This)
+        .await
+        .unwrap();
+
+    client
+        .edit_occurrence(&occurrences[2], Scope::All, |event| {
+            event.start = berlin("2026-10-26 10:00");
+            event.end = berlin("2026-10-26 10:30");
+        })
+        .await
+        .unwrap();
+
+    let after = weekly(client).await;
+    assert_eq!(
+        starts(&after),
+        [
+            utc("2026-10-12T08:00:00Z"),
+            // Moved to 11:00 on its own, so it stays there.
+            utc("2026-10-19T09:00:00Z"),
+            utc("2026-10-26T09:00:00Z"),
+        ]
+    );
+    assert_eq!(after[1].summary, "Weekly sync, moved");
+    let series = client.event("personal", WEEKLY).await.unwrap();
+    assert_eq!(series.start, berlin("2026-10-12 10:00"));
+    assert_eq!(series.end, berlin("2026-10-12 10:30"));
+}
+
+/// Moved by exactly a week, the instance edited alone on 19 October takes
+/// the RECURRENCE-ID the one on 26 October had. Neither may be lost.
+#[tokio::test]
+async fn moving_a_series_by_one_interval_loses_no_instance() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let occurrences = weekly(client).await;
+    client
+        .edit_occurrence(&occurrences[2], Scope::This, |event| {
+            event.summary = "Third".into();
+        })
+        .await
+        .unwrap();
+
+    client
+        .edit_occurrence(&occurrences[0], Scope::All, |event| {
+            event.start = berlin("2026-10-19 09:00");
+            event.end = berlin("2026-10-19 09:30");
+        })
+        .await
+        .unwrap();
+
+    let after = weekly(client).await;
+    assert_eq!(
+        starts(&after),
+        [
+            utc("2026-10-19T07:00:00Z"),
+            // Moved to 11:00 on 19 October on its own, so it stays there,
+            // now standing in for the instance of 26 October.
+            utc("2026-10-19T09:00:00Z"),
+            utc("2026-11-02T08:00:00Z"),
+            utc("2026-11-09T08:00:00Z"),
+        ]
+    );
+    assert_eq!(summaries(&after)[1..3], ["Weekly sync, moved", "Third"]);
+}
+
+#[tokio::test]
+async fn occurrences_are_removed_by_scope() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let occurrences = weekly(client).await;
+
+    client
+        .remove_occurrence(&occurrences[2], Scope::This)
+        .await
+        .unwrap();
+    assert_eq!(weekly(client).await.len(), 3);
+
+    client
+        .remove_occurrence(&occurrences[1], Scope::ThisAndFollowing)
+        .await
+        .unwrap();
+    assert_eq!(starts(&weekly(client).await), starts(&occurrences[..1]));
+
+    client
+        .remove_occurrence(&occurrences[0], Scope::All)
+        .await
+        .unwrap();
+    assert!(weekly(client).await.is_empty());
+    assert!(matches!(
+        client.calendar_item("personal", WEEKLY).await,
+        Err(Error::NotFound(_))
+    ));
 }

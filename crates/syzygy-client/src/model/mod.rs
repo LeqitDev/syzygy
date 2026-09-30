@@ -32,6 +32,7 @@ macro_rules! retry {
     }};
 }
 
+mod calendar;
 mod contacts;
 mod convert;
 mod tasks;
@@ -61,7 +62,15 @@ mod tests {
     /// Apps hand these futures to `tokio::spawn` and iced, which need them
     /// `Send`; this fails to compile if one is not.
     #[allow(dead_code)]
-    fn futures_are_send(client: &Client) {
+    fn futures_are_send(client: &Client, occurrence: &crate::Occurrence, event: &Event) {
+        send(&client.event("c", "u"));
+        send(&client.event_at(occurrence));
+        send(&client.create_event("c", event));
+        send(&client.edit_event("c", "u", |_| {}));
+        send(&client.edit_occurrence(occurrence, Scope::ThisAndFollowing, |_| {}));
+        send(&client.remove_event("c", "u"));
+        send(&client.remove_occurrence(occurrence, Scope::This));
+        send(&client.revert_occurrence(occurrence));
         send(&client.local_timezone());
         send(&client.todo("c", "u"));
         send(&client.create_todo("c", &Todo::new("t")));
