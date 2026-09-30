@@ -27,6 +27,17 @@ launcher, `agenda`, `todo` and `who` search events, tasks and contacts.
 
 The design and the phased plan are in [`docs/design.md`](docs/design.md).
 
+## For app developers
+
+- [`docs/client-guide.md`](docs/client-guide.md): using syzygy from a Rust app
+  through `syzygy-client`: reading, watching for changes, writing safely, series,
+  accounts and reminders.
+- [`docs/dbus-api.md`](docs/dbus-api.md): the D-Bus interfaces, for clients in any
+  language, with [`data/io.github.leqitdev.Syzygy.xml`](data/io.github.leqitdev.Syzygy.xml)
+  to generate bindings from.
+- `crates/syzygy-client/examples`: an agenda, a change watcher and an editor, to
+  run against your own data.
+
 ## Building
 
 cosmic-pim is a git submodule:

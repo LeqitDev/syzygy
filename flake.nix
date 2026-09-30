@@ -55,9 +55,12 @@
 
           # The daemon goes to libexec, since only the bus starts it, with the
           # files that let the session bus do so; so does the launcher plugin,
-          # which pop-launcher starts. syzygyctl stays in bin.
+          # which pop-launcher starts. syzygyctl stays in bin. The interface
+          # description is where binding generators look for it.
           postInstall = ''
             mkdir -p $out/libexec $out/share/dbus-1/services $out/lib/systemd/user
+            install -Dm644 data/io.github.leqitdev.Syzygy.xml \
+              $out/share/dbus-1/interfaces/io.github.leqitdev.Syzygy.xml
             mv $out/bin/syzygyd $out/libexec/syzygyd
             mv $out/bin/syzygy-launcher $out/libexec/syzygy-launcher
             for plugin in agenda todo who; do

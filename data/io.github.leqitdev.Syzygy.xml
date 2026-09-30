@@ -1,0 +1,254 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  syzygy's D-Bus interfaces, all on the object /io/github/leqitdev/Syzygy of
+  io.github.leqitdev.Syzygy on the session bus. docs/dbus-api.md says what
+  they mean.
+
+  Taken from the running daemon by crates/syzygyd/tests/interface.rs, which
+  fails when this file and the daemon disagree. To write it again:
+    SYZYGY_BLESS=1 cargo nextest run -p syzygyd --test interface
+
+  SPDX-License-Identifier: MPL-2.0
+-->
+<node name="/io/github/leqitdev/Syzygy">
+  <interface name="io.github.leqitdev.Syzygy.Accounts1">
+    <method name="List">
+      <arg type="a(ssssssbs)" direction="out"/>
+    </method>
+    <method name="Providers">
+      <arg type="a(sssbs)" direction="out"/>
+    </method>
+    <method name="AddPassword">
+      <arg name="provider" type="s" direction="in"/>
+      <arg name="display_name" type="s" direction="in"/>
+      <arg name="url" type="s" direction="in"/>
+      <arg name="username" type="s" direction="in"/>
+      <arg name="password" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="SetPassword">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="password" type="s" direction="in"/>
+    </method>
+    <method name="SetEnabled">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <method name="Remove">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="keep_copies" type="b" direction="in"/>
+    </method>
+    <!--
+     An account was added, removed or changed.
+     -->
+    <signal name="Changed">
+    </signal>
+  </interface>
+  <interface name="io.github.leqitdev.Syzygy.Calendar1">
+    <method name="Occurrences">
+      <arg name="from" type="s" direction="in"/>
+      <arg name="to" type="s" direction="in"/>
+      <arg name="calendars" type="as" direction="in"/>
+      <arg type="a(sssbsssss)" direction="out"/>
+    </method>
+    <method name="Get">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg type="(ss)" direction="out"/>
+    </method>
+    <method name="Put">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="text" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="Remove">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+    </method>
+    <method name="ExcludeOccurrence">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="recurrence_id" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="TruncateSeries">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="recurrence_id" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="SplitSeries">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="recurrence_id" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="DeleteOverride">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="recurrence_id" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <property name="Timezone" type="s" access="read"/>
+  </interface>
+  <interface name="io.github.leqitdev.Syzygy.Collections1">
+    <method name="List">
+      <arg type="a(ssssbsb)" direction="out"/>
+    </method>
+    <method name="Create">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+      <arg name="color" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="Subscribe">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="url" type="s" direction="in"/>
+      <arg name="color" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="Delete">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <method name="Update">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="id" type="s" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+      <arg name="color" type="s" direction="in"/>
+    </method>
+    <!--
+     A collection appeared, went, or changed its name, color or
+     writability.
+     -->
+    <signal name="Changed">
+    </signal>
+    <!--
+     Items in one collection changed.
+     -->
+    <signal name="ItemsChanged">
+      <arg name="kind" type="s"/>
+      <arg name="collection" type="s"/>
+      <arg name="added" type="a(ss)"/>
+      <arg name="modified" type="a(ss)"/>
+      <arg name="removed" type="a(ss)"/>
+    </signal>
+  </interface>
+  <interface name="io.github.leqitdev.Syzygy.Contacts1">
+    <method name="List">
+      <arg name="books" type="as" direction="in"/>
+      <arg type="a(ssssasasbs)" direction="out"/>
+    </method>
+    <method name="Search">
+      <arg name="needle" type="s" direction="in"/>
+      <arg name="books" type="as" direction="in"/>
+      <arg type="a(ssssasasbs)" direction="out"/>
+    </method>
+    <method name="Get">
+      <arg name="book" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg type="(ss)" direction="out"/>
+    </method>
+    <method name="Put">
+      <arg name="book" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="text" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="Remove">
+      <arg name="book" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+    </method>
+  </interface>
+  <interface name="io.github.leqitdev.Syzygy.Reminders1">
+    <method name="Upcoming">
+      <arg name="hours" type="u" direction="in"/>
+      <arg type="a(sssssssss)" direction="out"/>
+    </method>
+    <method name="Snooze">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="seconds" type="u" direction="in"/>
+    </method>
+    <method name="Dismiss">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <!--
+     A reminder went off.
+     -->
+    <signal name="Fired">
+      <arg name="reminder" type="(sssssssss)"/>
+    </signal>
+    <!--
+     Someone clicked a reminder's notification.
+     -->
+    <signal name="Activated">
+      <arg name="reminder" type="(sssssssss)"/>
+    </signal>
+    <property name="Active" type="b" access="read"/>
+  </interface>
+  <interface name="io.github.leqitdev.Syzygy.Sync1">
+    <method name="Sync">
+      <arg name="account" type="s" direction="in"/>
+      <arg type="a(sssuuuuuuss)" direction="out"/>
+    </method>
+    <method name="Status">
+      <arg type="a(sssuuuuuuss)" direction="out"/>
+    </method>
+    <method name="Conflicts">
+      <arg type="a(ssssss)" direction="out"/>
+    </method>
+    <method name="KeepLocal">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="collection" type="s" direction="in"/>
+      <arg name="href" type="s" direction="in"/>
+      <arg name="merged" type="s" direction="in"/>
+    </method>
+    <method name="TakeRemote">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="collection" type="s" direction="in"/>
+      <arg name="href" type="s" direction="in"/>
+    </method>
+    <!--
+     A pass ended.
+     -->
+    <signal name="Finished">
+      <arg name="statuses" type="a(sssuuuuuuss)"/>
+    </signal>
+    <property name="Owner" type="s" access="read"/>
+    <property name="Syncing" type="b" access="read"/>
+  </interface>
+  <interface name="io.github.leqitdev.Syzygy.Tasks1">
+    <method name="List">
+      <arg name="calendars" type="as" direction="in"/>
+      <arg type="a(sssssssyysass)" direction="out"/>
+    </method>
+    <method name="Get">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg type="(ss)" direction="out"/>
+    </method>
+    <method name="Put">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="text" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="Remove">
+      <arg name="calendar" type="s" direction="in"/>
+      <arg name="uid" type="s" direction="in"/>
+      <arg name="if_revision" type="s" direction="in"/>
+    </method>
+  </interface>
+</node>

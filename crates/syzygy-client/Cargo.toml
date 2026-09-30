@@ -15,8 +15,16 @@ futures-util.workspace = true
 syzygy-proto.workspace = true
 zbus.workspace = true
 
+[dev-dependencies]
+# The examples' runtime; the crate runs on tokio, as zbus is built for it.
+tokio.workspace = true
+
 [features]
 model = ["dep:cosmic-pim-core"]
+
+[[example]]
+name = "edit"
+required-features = ["model"]
 
 [lints]
 workspace = true

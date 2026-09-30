@@ -35,6 +35,38 @@
 //! Every call fails with [`Error`]: `Error::ZBus` when the bus itself failed
 //! or `syzygyd` could not be started, and the other variants as `syzygyd`
 //! answered them.
+//!
+//! # What's here
+//!
+//! - **Reading:** [`Client::collections`], [`Client::occurrences`],
+//!   [`Client::todos`], [`Client::contacts`], [`Client::search_contacts`],
+//!   and the files behind items, [`Client::calendar_item`] and
+//!   [`Client::contact_item`].
+//! - **Staying current:** [`Client::changes`], one stream of every [`Change`],
+//!   whoever made it.
+//! - **Writing**, each write naming the revision it was made from:
+//!   [`Client::put_calendar_item`], [`Client::remove_calendar_item`],
+//!   [`Client::put_contact_item`], [`Client::remove_contact_item`].
+//! - **Series:** [`Client::exclude_occurrence`], [`Client::truncate_series`],
+//!   [`Client::split_series`], [`Client::delete_override`].
+//! - **Collections:** [`Client::create_collection`],
+//!   [`Client::update_collection`], [`Client::subscribe`],
+//!   [`Client::delete_collection`].
+//! - **Accounts and sync:** [`Client::accounts`], [`Client::providers`],
+//!   [`Client::add_password_account`], [`Client::sync`],
+//!   [`Client::sync_status`], [`Client::conflicts`], and more.
+//! - **Reminders:** [`Client::upcoming_reminders`],
+//!   [`Client::snooze_reminder`], [`Client::dismiss_reminder`].
+//! - **With the `model` feature:** `ItemModel`, which reads and edits an
+//!   [`Item`] with cosmic-pim's model types and keeps what they don't cover,
+//!   and `new_event`, `new_todo` and `new_contact` for new items.
+//!
+//! The client runs on tokio, which zbus is built for here: make its calls
+//! inside a tokio runtime.
+//!
+//! In the syzygy repository, `docs/client-guide.md` walks through all of this,
+//! `crates/syzygy-client/examples` has runnable examples, and
+//! `docs/dbus-api.md` describes the bus for clients in other languages.
 
 // Every call fails the same way, which the crate docs say once.
 #![allow(clippy::missing_errors_doc)]

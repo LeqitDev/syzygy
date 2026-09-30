@@ -125,12 +125,13 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
 | Path | What |
 |---|---|
 | `crates/syzygy-proto` | Names, object paths, wire structs, the error enum, zbus proxies |
-| `crates/syzygy-client` | Typed async API and a change stream. Feature `model` parses items into cosmic-pim's types |
+| `crates/syzygy-client` | Typed async API and a change stream. Feature `model` parses items into cosmic-pim's types. Examples in `examples/` |
 | `crates/syzygyd` | The daemon: lib + main, so tests can drive it in-process |
 | `crates/syzygyctl` | Command-line client for looking and watching |
 | `crates/syzygy-launcher` | pop-launcher plugins for the COSMIC launcher: `agenda`, `todo`, `who` |
 | `external/cosmic-pim` | The submodule |
-| `data/`, `nix/` | D-Bus service file, systemd user unit, launcher plugin files, NixOS module and VM test |
+| `data/`, `nix/` | D-Bus service file and interface XML, systemd user unit, launcher plugin files, NixOS module and VM test |
+| `docs/` | This note; `client-guide.md` and `dbus-api.md` for app developers |
 
 ## Phases
 
