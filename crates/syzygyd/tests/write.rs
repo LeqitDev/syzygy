@@ -13,7 +13,7 @@ use cosmic_pim_caldav::push::{PushOp, PushQueue as _};
 use cosmic_pim_caldav::store::CalDavStore as _;
 use cosmic_pim_caldav::{RemoteEvent, VdirStore};
 use cosmic_pim_core::model::CalendarMeta;
-use syzygy_client::{Change, CollectionKind, Error, ItemKind, ItemModel};
+use syzygy_client::{Change, CollectionKind, Error, ItemKind};
 
 const DENTIST: &str = "BEGIN:VCALENDAR\r
 VERSION:2.0\r
@@ -318,21 +318,20 @@ async fn contacts_are_written_and_removed_like_events() {
     assert_quiet(&mut changes).await;
 }
 
-/// An edit made through cosmic-pim's model, as a Rust client with the
-/// `model` feature makes it, keeps everything the model does not know: the
+/// An edit made through cosmic-pim's patcher, as the client's `model`
+/// feature makes it, keeps everything the model does not know: the
 /// VTIMEZONE, the X- property, the override, the other client's PRODID.
 #[tokio::test]
 async fn an_edit_through_the_model_keeps_what_the_model_does_not_know() {
     let harness = fixtures().await;
     let client = &harness.client;
     let stored = client.calendar_item("personal", WEEKLY).await.unwrap();
-    let mut master = stored
-        .events("personal", WEEKLY)
+    let mut master = cosmic_pim_core::ical::parse_ics(&stored.text, "personal", "")
         .into_iter()
-        .find(|event| event.recurrence_id.is_none())
+        .find(|event| event.uid == WEEKLY && event.recurrence_id.is_none())
         .unwrap();
     master.summary = "Weekly sync, renamed".into();
-    let text = stored.with_event(&master);
+    let text = cosmic_pim_core::ical::upsert_vevent(&stored.text, &master);
 
     client
         .put_calendar_item("personal", WEEKLY, &text, Some(&stored.revision))

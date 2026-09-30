@@ -10,9 +10,8 @@ license = "GPL-3.0-or-later"
 chrono.workspace = true
 serde.workspace = true
 serde_json = "1"
-# Marking a task done edits it through cosmic-pim's own patcher.
+# Marking a task done is an edit through the client's model.
 syzygy-client = { workspace = true, features = ["model"] }
-cosmic-pim-core.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

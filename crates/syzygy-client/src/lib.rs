@@ -87,7 +87,7 @@ use syzygy_proto::{
 #[cfg(feature = "model")]
 mod model;
 #[cfg(feature = "model")]
-pub use model::{ItemModel, new_contact, new_event, new_todo};
+pub use model::*;
 
 /// A connection to `syzygyd`. Cheap to clone; clones share the connection.
 #[derive(Clone)]
@@ -158,12 +158,12 @@ impl Client {
 
     /// Every task in the calendars named, or in all when none are,
     /// unfinished first, then by due date and priority.
-    pub async fn todos(&self, calendars: &[&str]) -> Result<Vec<Todo>, Error> {
+    pub async fn todos(&self, calendars: &[&str]) -> Result<Vec<TodoSummary>, Error> {
         self.tasks
             .list(calendars)
             .await?
             .into_iter()
-            .map(Todo::try_from)
+            .map(TodoSummary::try_from)
             .collect()
     }
 
@@ -653,9 +653,9 @@ impl TryFrom<syzygy_proto::Occurrence> for Occurrence {
     }
 }
 
-/// A task.
+/// A task, as a list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Todo {
+pub struct TodoSummary {
     /// The calendar it lives in.
     pub calendar: String,
     /// Its UID.
@@ -682,7 +682,7 @@ pub struct Todo {
     pub revision: String,
 }
 
-impl TryFrom<syzygy_proto::TodoSummary> for Todo {
+impl TryFrom<syzygy_proto::TodoSummary> for TodoSummary {
     type Error = Error;
 
     fn try_from(wire: syzygy_proto::TodoSummary) -> Result<Self, Error> {

@@ -8,8 +8,10 @@ license = "MPL-2.0"
 
 [dependencies]
 chrono.workspace = true
-# Parses items into cosmic-pim's own model types for clients that want them;
-# the wire only carries the verbatim .ics and .vcf bytes.
+chrono-tz = { workspace = true, optional = true }
+# Parses and patches items for the `model` feature. Private: the API hands out
+# syzygy's own types, so a new cosmic-pim major version is not a breaking
+# change here. The wire only carries the verbatim .ics and .vcf bytes.
 cosmic-pim-core = { workspace = true, optional = true }
 futures-util.workspace = true
 syzygy-proto.workspace = true
@@ -20,7 +22,7 @@ zbus.workspace = true
 tokio.workspace = true
 
 [features]
-model = ["dep:cosmic-pim-core"]
+model = ["dep:chrono-tz", "dep:cosmic-pim-core"]
 
 [[example]]
 name = "edit"

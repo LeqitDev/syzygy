@@ -2335,6 +2335,7 @@ name = "syzygy-client"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "cosmic-pim-core",
  "futures-util",
  "syzygy-proto",
@@ -2347,7 +2348,6 @@ name = "syzygy-launcher"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "cosmic-pim-core",
  "serde",
  "serde_json",
  "syzygy-client",

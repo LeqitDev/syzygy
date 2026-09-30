@@ -22,9 +22,9 @@
 
 use std::path::PathBuf;
 
-use chrono::{Duration, Local, NaiveDate, Utc};
+use chrono::{Duration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
-use syzygy_client::{Client, ContactSummary, Error, ItemModel, Occurrence, Todo, TodoStatus, When};
+use syzygy_client::{Client, ContactSummary, Error, Occurrence, TodoStatus, TodoSummary, When};
 
 /// Results shown for one query.
 const MAX_RESULTS: usize = 12;
@@ -155,7 +155,7 @@ pub struct Reply {
 #[derive(Clone, Debug)]
 enum Hit {
     Event(Occurrence),
-    Todo(Todo),
+    Todo(TodoSummary),
     Contact(ContactSummary),
 }
 
@@ -344,21 +344,12 @@ impl Plugin {
         }
     }
 
-    /// Marks a task done through cosmic-pim's patcher, which changes the
-    /// status lines and leaves the rest of the file as it was.
-    async fn mark_done(&self, todo: &Todo) -> Result<(), Error> {
-        let item = self.client.calendar_item(&todo.calendar, &todo.uid).await?;
-        let mut model = item
-            .todo(&todo.calendar, &todo.uid)
-            .ok_or_else(|| Error::NotFound(format!("no task {} in its file", todo.uid)))?;
-        model.status = cosmic_pim_core::model::TodoStatus::Completed;
-        model.completed = Some(Utc::now());
-        model.percent_complete = 100;
-        let text = item.with_todo(&model);
+    /// Marks a task done, changing its status lines and leaving the rest of
+    /// its file as it was.
+    async fn mark_done(&self, todo: &TodoSummary) -> Result<(), Error> {
         self.client
-            .put_calendar_item(&todo.calendar, &todo.uid, &text, Some(&item.revision))
-            .await?;
-        Ok(())
+            .set_todo_done(&todo.calendar, &todo.uid, true)
+            .await
     }
 
     fn hit(&self, id: u32) -> Option<&Hit> {
