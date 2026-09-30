@@ -50,6 +50,10 @@ const SNOOZE: Duration = Duration::minutes(10);
 /// How far ahead the engine plans, and how far back it catches up.
 const HORIZON: Duration = Duration::hours(24);
 
+/// How far ahead `Upcoming` looks at most, and so how early a reminder can
+/// be snoozed or dismissed.
+const LOOK_AHEAD: Duration = Duration::days(7);
+
 /// How often the plan is made again with nothing else asking for it, so the
 /// horizon moves along.
 const REPLAN: StdDuration = StdDuration::from_mins(10);
@@ -156,7 +160,7 @@ impl Reminders {
 
     /// The reminders coming within `hours`, soonest first.
     pub async fn upcoming(&self, hours: u32) -> Result<Vec<Reminder>, Error> {
-        if hours > 7 * 24 {
+        if i64::from(hours) > LOOK_AHEAD.num_hours() {
             return Err(Error::InvalidArgument(
                 "upcoming looks a week ahead at most".into(),
             ));
@@ -187,9 +191,7 @@ impl Reminders {
 
     /// Puts a reminder off by `seconds`.
     pub async fn snooze(&self, id: &str, seconds: u32) -> Result<(), Error> {
-        let reminder = self
-            .known(id)
-            .ok_or_else(|| Error::NotFound(format!("no reminder {id}")))?;
+        let reminder = self.find(id).await?;
         self.put_off(reminder, Duration::seconds(i64::from(seconds)))
             .await;
         Ok(())
@@ -197,15 +199,13 @@ impl Reminders {
 
     /// Has a reminder not go off again.
     pub async fn dismiss(&self, id: &str) -> Result<(), Error> {
-        if self.known(id).is_none() {
-            return Err(Error::NotFound(format!("no reminder {id}")));
-        }
+        let reminder = self.find(id).await?;
         {
             let mut memory = lock(&self.memory);
             memory.snoozed.remove(id);
             memory
                 .fired
-                .insert(id.to_owned(), Utc::now().timestamp_millis());
+                .insert(id.to_owned(), dealt_with(&reminder).timestamp_millis());
             self.save(&memory);
         }
         self.close(id).await;
@@ -237,20 +237,23 @@ impl Reminders {
             }
             was_slate = slate;
             self.set_active(!slate).await;
-            if slate {
+            let looked = if slate {
                 let mut memory = lock(&self.memory);
                 memory.last_check = Some(Utc::now().timestamp_millis());
                 self.save(&memory);
+                None
             } else {
                 if planned.is_none_or(|at| at.elapsed() >= REPLAN) {
                     self.replan().await;
                     planned = Some(tokio::time::Instant::now());
                 }
-                self.fire_due(notifications.as_ref(), taken_over).await;
-            }
+                Some(self.fire_due(notifications.as_ref(), taken_over).await)
+            };
 
+            let wait = self.until_next(looked);
+            tracing::debug!(?wait, "reminders asleep");
             tokio::select! {
-                () = tokio::time::sleep(self.until_next(slate)) => {}
+                () = tokio::time::sleep(wait) => {}
                 Ok(()) = changes.changed() => planned = None,
                 Ok(()) = slate_daemon.changed() => planned = None,
                 Ok(()) = slate_app.changed() => planned = None,
@@ -270,21 +273,32 @@ impl Reminders {
             .run(move |state| state.reminders(from, until))
             .await
         {
-            Ok(plan) => *lock(&self.plan) = plan,
+            Ok(plan) => {
+                tracing::debug!(
+                    count = plan.len(),
+                    next = ?plan.iter().map(|due| due.at).find(|at| *at > now),
+                    "planned reminders"
+                );
+                *lock(&self.plan) = plan;
+            }
             Err(error) => tracing::warn!(%error, "cannot plan reminders"),
         }
     }
 
     /// How long to sleep: until the next alarm or snooze, or the next plan.
-    fn until_next(&self, slate: bool) -> StdDuration {
-        if slate {
+    /// `looked` is when `fire_due` last went through the plan; with none,
+    /// Slate is firing reminders and there is only the plan to wait for.
+    fn until_next(&self, looked: Option<DateTime<Utc>>) -> StdDuration {
+        let Some(looked) = looked else {
             return REPLAN;
-        }
+        };
         let now = Utc::now();
         let memory = lock(&self.memory);
+        // An alarm that came due since `fire_due` looked is due now, not
+        // passed over.
         let next = lock(&self.plan)
             .iter()
-            .filter(|due| due.at > now && !memory.fired.contains_key(&due.reminder.id))
+            .filter(|due| due.at > looked && !memory.fired.contains_key(&due.reminder.id))
             .map(|due| due.at)
             .chain(
                 memory
@@ -293,16 +307,18 @@ impl Reminders {
                     .map(|snoozed| from_ms(snoozed.until)),
             )
             .min();
-        next.and_then(|at| (at - now).to_std().ok())
-            .map_or(REPLAN, |wait| wait.min(REPLAN))
+        next.map_or(REPLAN, |at| {
+            (at - now).to_std().unwrap_or_default().min(REPLAN)
+        })
     }
 
     /// Fires what is due, gathers what was missed, and remembers both.
+    /// Returns the moment it took as now.
     async fn fire_due(
         &self,
         notifications: Option<&NotificationsProxy<'_>>,
         taken_over: Option<DateTime<Utc>>,
-    ) {
+    ) -> DateTime<Utc> {
         let now = Utc::now();
         let mut fire = Vec::new();
         let mut missed = Vec::new();
@@ -347,6 +363,7 @@ impl Reminders {
         }
 
         for reminder in &fire {
+            tracing::debug!(id = reminder.id, "firing a reminder");
             self.show(notifications, reminder).await;
             self.announce(reminder, "fired").await;
         }
@@ -356,6 +373,7 @@ impl Reminders {
                 self.announce(reminder, "fired").await;
             }
         }
+        now
     }
 
     async fn show(&self, notifications: Option<&NotificationsProxy<'_>>, reminder: &Reminder) {
@@ -403,9 +421,10 @@ impl Reminders {
         let until = Utc::now() + by;
         {
             let mut memory = lock(&self.memory);
-            memory
-                .fired
-                .insert(reminder.id.clone(), Utc::now().timestamp_millis());
+            memory.fired.insert(
+                reminder.id.clone(),
+                dealt_with(&reminder).timestamp_millis(),
+            );
             memory.snoozed.insert(
                 reminder.id.clone(),
                 Snoozed {
@@ -435,6 +454,24 @@ impl Reminders {
                 lock(&self.shown).remove(&number);
             }
         }
+    }
+
+    /// A reminder by id: one the engine knows, or else one `Upcoming` would
+    /// list, which the plan may not hold yet, or may not reach.
+    async fn find(&self, id: &str) -> Result<Reminder, Error> {
+        if let Some(reminder) = self.known(id) {
+            return Ok(reminder);
+        }
+        let now = Utc::now();
+        let (from, until) = (now - HORIZON, now + LOOK_AHEAD);
+        let all = self
+            .worker
+            .run(move |state| state.reminders(from, until))
+            .await?;
+        all.into_iter()
+            .map(|due| due.reminder)
+            .find(|reminder| reminder.id == id)
+            .ok_or_else(|| Error::NotFound(format!("no reminder {id}")))
     }
 
     /// A reminder by id, from what is on screen, planned or snoozed.
@@ -717,6 +754,15 @@ async fn closed(notifications: Option<&NotificationsProxy<'_>>) -> Stream_<u32> 
         }
         None => Box::pin(futures_util::stream::pending()),
     }
+}
+
+/// When a reminder dismissed or snoozed now counts as having gone off: now,
+/// or its own time if that is later, so one dealt with days ahead is still
+/// remembered when its time comes.
+fn dealt_with(reminder: &Reminder) -> DateTime<Utc> {
+    let now = Utc::now();
+    DateTime::parse_from_rfc3339(&reminder.fires_at)
+        .map_or(now, |at| at.with_timezone(&Utc).max(now))
 }
 
 fn from_ms(ms: i64) -> DateTime<Utc> {

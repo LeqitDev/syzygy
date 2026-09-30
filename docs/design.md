@@ -356,7 +356,8 @@ What changed from the plan:
 ### Phase 4: reminders
 
 - [x] **`Reminders1`:**
-  - `Upcoming(hours)`, `Snooze(id, seconds)` and `Dismiss(id)`;
+  - `Upcoming(hours)`, up to a week ahead, and `Snooze(id, seconds)` and
+    `Dismiss(id)` for any reminder it lists;
   - the signals `Fired(reminder)` and `Activated(reminder)`, the latter sent when the
     notification is clicked, so a calendar app can open the event;
   - an `Active` property.
@@ -386,7 +387,8 @@ What changed from the plan:
   - [x] snoozing over the bus brings a reminder back, and the notification's Snooze
         button puts it off by ten minutes;
   - [x] clicking a notification sends `Activated` for its event;
-  - [x] a dismissed reminder stays quiet;
+  - [x] a dismissed reminder stays quiet, even one days ahead, past what the engine
+        plans;
   - [x] two alarms missed while away come as one notification, and one from before
         the daemon last looked is left out;
   - [x] beside Slate, nothing is fired, and after Slate goes, only what comes due

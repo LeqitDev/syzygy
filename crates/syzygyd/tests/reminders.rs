@@ -190,6 +190,24 @@ async fn a_dismissed_reminder_stays_quiet() {
 }
 
 #[tokio::test]
+async fn a_reminder_days_ahead_can_be_dismissed() {
+    // Past the day the engine plans ahead, within the week `Upcoming` lists.
+    let setup = Setup::start(Data::new()).await;
+    let client = &setup.harness.client;
+
+    setup
+        .put(
+            "trip",
+            &event_with_alarm("trip", "Trip", Duration::days(3), "PT10M"),
+        )
+        .await;
+    let upcoming = client.upcoming_reminders(4 * 24).await.unwrap();
+    assert_eq!(upcoming.len(), 1, "{upcoming:?}");
+    client.dismiss_reminder(&upcoming[0].id).await.unwrap();
+    assert!(client.upcoming_reminders(4 * 24).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn reminders_missed_while_away_come_as_one() {
     let data = Data::new();
     // The daemon last looked two hours ago.

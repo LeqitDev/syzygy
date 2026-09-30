@@ -178,6 +178,14 @@ impl Harness {
 
     /// Starts the daemon on a bus a test has already put things on.
     pub async fn start_on(bus: PrivateBus, data: Data) -> Self {
+        // The daemon's log, which nextest shows when a test fails.
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_env("SYZYGY_LOG")
+                    .unwrap_or_else(|_| "syzygyd=debug".into()),
+            )
+            .with_test_writer()
+            .try_init();
         let server = bus.connect().await;
         let service = syzygyd::serve(&server, data.options()).await.unwrap();
         server
