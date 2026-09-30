@@ -9,20 +9,26 @@
 //! truth, and cosmic-pim's SQLite index is a cache shared with every other
 //! process that reads them. The daemon is the main writer, not the only one;
 //! changes made by other processes are picked up and announced like its own.
+//! Accounts are cosmic-pim's too, in `accounts.toml` and the keyring, and
+//! the daemon syncs them unless Slate's daemon already does.
 //!
 //! A library as well as a binary, so the tests can run it in-process:
 //! [`serve`] exports the interfaces on a connection, and the caller claims
 //! [`syzygy_proto::BUS_NAME`] once it returns.
 
+mod accounts;
 mod bus;
 mod catalog;
+mod sync;
 mod wire;
 mod worker;
 mod write;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use cosmic_pim_accounts::{AccountStore, SecretStore};
 use cosmic_pim_core::store::watcher::{self, Watch};
 use cosmic_pim_core::store::{contacts, index, vdir};
 use syzygy_proto::{Error, OBJECT_PATH};
@@ -31,11 +37,12 @@ use tokio::task::JoinHandle;
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
 
-use crate::bus::{Calendar, Collections, Contacts, Tasks};
+use crate::bus::{Calendar, Collections, Contacts, Shared, Tasks};
 use crate::catalog::Changes;
+use crate::sync::Syncer;
 use crate::worker::Handle;
 
-/// Where the data lives, and how often to look at the clock's timezone.
+/// Where the data lives, and how the daemon keeps it current.
 #[derive(Clone, Debug)]
 pub struct Options {
     /// The root of the calendar collections.
@@ -44,33 +51,58 @@ pub struct Options {
     pub contacts: PathBuf,
     /// cosmic-pim's event index.
     pub index: PathBuf,
+    /// cosmic-pim's `accounts.toml`.
+    pub accounts: PathBuf,
+    /// Where cosmic-pim's secret store keeps its encrypted fallback and its
+    /// record of which backend holds each secret.
+    pub secrets: PathBuf,
+    /// Provider manifests beyond cosmic-pim's built-in ones.
+    pub providers: PathBuf,
+    /// Whether secrets go to the keyring (with cosmic-pim's fallback when it
+    /// is locked or missing), or only ever to the fallback.
+    pub keyring: bool,
     /// How often to check whether the system timezone changed. cosmic-pim
     /// reads it through jiff, which caches it for five minutes, so a change
     /// shows up within that plus this.
     pub timezone_check: Duration,
+    /// How often to sync on the daemon's own account.
+    pub sync_interval: Duration,
+    /// How long after a write that queued an upload to sync it.
+    pub sync_after_write: Duration,
+    /// Whether to follow NetworkManager and logind on the system bus, to sync
+    /// when the network comes up and the machine wakes.
+    pub follow_system: bool,
 }
 
 impl Options {
     /// cosmic-pim's own locations, so the daemon sees what the apps see:
-    /// `$XDG_DATA_HOME/calendars`, `$XDG_DATA_HOME/contacts` and
-    /// `$XDG_CACHE_HOME/cosmic-pim/index.sqlite`. `COSMIC_PIM_CALENDAR_DIR`
-    /// and `COSMIC_PIM_CONTACTS_DIR` move the first two, as they do for the
-    /// apps.
+    /// `$XDG_DATA_HOME/calendars`, `$XDG_DATA_HOME/contacts`,
+    /// `$XDG_CACHE_HOME/cosmic-pim/index.sqlite` and
+    /// `$XDG_CONFIG_HOME/cosmic-pim/accounts.toml`.
+    /// `COSMIC_PIM_CALENDAR_DIR`, `COSMIC_PIM_CONTACTS_DIR` and
+    /// `COSMIC_PIM_CONFIG_DIR` move them, as they do for the apps.
     #[must_use]
     pub fn from_environment() -> Self {
         Self {
             calendars: vdir::default_root(),
             contacts: contacts::default_root(),
             index: index::default_path(),
+            accounts: cosmic_pim_accounts::account::default_config_path(),
+            secrets: cosmic_pim_accounts::account::default_secret_dir(),
+            providers: cosmic_pim_accounts::provider::default_provider_dir(),
+            keyring: true,
             timezone_check: Duration::from_secs(60),
+            sync_interval: Duration::from_mins(5),
+            sync_after_write: Duration::from_secs(10),
+            follow_system: true,
         }
     }
 }
 
-/// A running service. Dropping it stops following changes on disk; the
-/// interfaces stay exported until the connection closes.
+/// A running service. Dropping it stops following changes on disk and
+/// syncing; the interfaces stay exported until the connection closes.
 pub struct Service {
-    follower: JoinHandle<()>,
+    tasks: Vec<JoinHandle<()>>,
     stopped: oneshot::Receiver<()>,
     _watches: [Watch; 2],
 }
@@ -85,18 +117,20 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        self.follower.abort();
+        for task in &self.tasks {
+            task.abort();
+        }
     }
 }
 
-/// Opens the store, exports the four interfaces on `connection` at
-/// [`OBJECT_PATH`], and follows changes on disk from then on. Claiming the
-/// bus name is left to the caller.
+/// Opens the store and the accounts, exports the interfaces on `connection`
+/// at [`OBJECT_PATH`], follows changes on disk, and syncs from then on.
+/// Claiming the bus name is left to the caller.
 ///
 /// # Errors
 ///
-/// Fails if a root cannot be created or watched, the store cannot be opened,
-/// or the interfaces cannot be exported.
+/// Fails if a root cannot be created or watched, the store or the accounts
+/// cannot be opened, or the interfaces cannot be exported.
 pub async fn serve(connection: &Connection, options: Options) -> Result<Service, Error> {
     // Watch before the first scan, so nothing written in between goes
     // unnoticed.
@@ -106,41 +140,35 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
     let (worker, stopped) = worker::spawn(&options).await?;
     let timezone = worker.run(|state| state.timezone()).await?;
 
+    // Two handles on the one file: passes hold theirs for a whole network
+    // round, and changing an account should not wait for that.
+    let pass_accounts = open_accounts(&options).await?;
+    let accounts = Arc::new(accounts::Accounts::new(
+        open_accounts(&options).await?,
+        &options,
+    ));
+    let syncer = Syncer::new(connection.clone(), worker.clone(), &options, pass_accounts);
+    let shared = Shared {
+        worker: worker.clone(),
+        syncer: Arc::clone(&syncer),
+    };
+
     let server = connection.object_server();
     let exported = async {
-        server
-            .at(
-                OBJECT_PATH,
-                Collections {
-                    worker: worker.clone(),
-                },
-            )
-            .await?;
-        server
-            .at(
-                OBJECT_PATH,
-                Calendar {
-                    worker: worker.clone(),
-                    timezone,
-                },
-            )
-            .await?;
-        server
-            .at(
-                OBJECT_PATH,
-                Tasks {
-                    worker: worker.clone(),
-                },
-            )
-            .await?;
-        server
-            .at(
-                OBJECT_PATH,
-                Contacts {
-                    worker: worker.clone(),
-                },
-            )
-            .await?;
+        server.at(OBJECT_PATH, Collections(shared.clone())).await?;
+        let calendar = Calendar {
+            shared: shared.clone(),
+            timezone,
+        };
+        server.at(OBJECT_PATH, calendar).await?;
+        server.at(OBJECT_PATH, Tasks(shared.clone())).await?;
+        server.at(OBJECT_PATH, Contacts(shared.clone())).await?;
+        let accounts = bus::Accounts {
+            shared: shared.clone(),
+            accounts,
+        };
+        server.at(OBJECT_PATH, accounts).await?;
+        server.at(OBJECT_PATH, bus::Sync(shared.clone())).await?;
         zbus::Result::Ok(())
     };
     exported.await?;
@@ -153,11 +181,53 @@ pub async fn serve(connection: &Connection, options: Options) -> Result<Service,
         options.timezone_check,
     ));
 
+    // Who owns sync is settled before the first scheduled pass could run.
+    syncer.follow_owner().await;
+    let system = if options.follow_system {
+        match Connection::system().await {
+            Ok(system) => Some(system),
+            Err(error) => {
+                tracing::warn!(%error, "no system bus; network and resume are not followed");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let scheduler =
+        tokio::spawn(syncer.schedule(options.sync_interval, options.sync_after_write, system));
+
     Ok(Service {
-        follower,
+        tasks: vec![follower, scheduler],
         stopped,
         _watches: [calendar_watch, contact_watch],
     })
+}
+
+/// The account store as cosmic-pim's apps open it, under the same service
+/// name, so their secrets and the daemon's are one set.
+async fn open_accounts(options: &Options) -> Result<AccountStore, Error> {
+    let (accounts, secrets, keyring) = (
+        options.accounts.clone(),
+        options.secrets.clone(),
+        options.keyring,
+    );
+    tokio::task::spawn_blocking(move || {
+        // Opening probes the keyring, which can take seconds when it is
+        // locked.
+        let secrets = if keyring {
+            SecretStore::open("cosmic-pim", &secrets)
+        } else {
+            SecretStore::open_envelope_only("cosmic-pim", &secrets)
+        };
+        if let Some(reason) = secrets.fallback_reason() {
+            tracing::info!(reason, "secrets go to cosmic-pim's encrypted fallback");
+        }
+        AccountStore::open(&accounts, secrets)
+    })
+    .await
+    .map_err(|error| Error::Failed(error.to_string()))?
+    .map_err(|error| Error::Failed(format!("cannot open the accounts: {error}")))
 }
 
 fn watch(root: &std::path::Path) -> Result<(Watch, mpsc::Receiver<()>), Error> {
@@ -188,7 +258,8 @@ async fn follow(
     }
 }
 
-async fn refresh(connection: &Connection, worker: &Handle) {
+/// Rescans and announces what changed.
+pub(crate) async fn refresh(connection: &Connection, worker: &Handle) {
     let Ok(changes) = worker.run(worker::State::refresh).await else {
         return;
     };

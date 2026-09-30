@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use chrono::{Duration, Local, NaiveDate};
 use clap::{Parser, Subcommand, ValueEnum};
 use futures_util::StreamExt;
-use syzygy_client::{Change, Client, CollectionKind, Error, ItemRef, When};
+use syzygy_client::{AccountStatus, Change, Client, CollectionKind, Error, ItemRef, When};
 
 #[derive(Parser)]
 #[command(version, about = "Look at and watch what syzygyd serves")]
@@ -95,6 +95,69 @@ enum Command {
         #[arg(long)]
         color: Option<String>,
     },
+    /// Delete a local collection, or unsubscribe from a feed.
+    RmCollection {
+        /// What it holds.
+        kind: Kind,
+        /// Its id.
+        id: String,
+    },
+    /// Subscribe to an ICS feed as a read-only calendar. Prints its id.
+    Subscribe {
+        /// Its name.
+        name: String,
+        /// Where the feed is: https, http or webcal.
+        url: String,
+        /// Its color, #rrggbb.
+        #[arg(long)]
+        color: Option<String>,
+    },
+    /// List accounts.
+    Accounts,
+    /// List the services an account can be made for.
+    Providers,
+    /// Add an account that signs in with a password, read from the first
+    /// line of stdin. Prints its id.
+    AddAccount {
+        /// The user name to sign in with.
+        username: String,
+        /// A provider from `providers`, which knows the server.
+        #[arg(long, conflicts_with = "url")]
+        provider: Option<String>,
+        /// The server, for an account without a provider.
+        #[arg(long, required_unless_present = "provider")]
+        url: Option<String>,
+        /// The name to show.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Remove an account.
+    RmAccount {
+        /// Its id.
+        id: String,
+        /// Keep its collections as local ones instead of deleting them.
+        #[arg(long)]
+        keep_copies: bool,
+    },
+    /// Sync one account, or all, and print how it went.
+    Sync {
+        /// The account; all enabled ones without it.
+        account: Option<String>,
+    },
+    /// List conflicts waiting for a decision.
+    Conflicts,
+    /// Settle a conflict.
+    Resolve {
+        /// Where it is.
+        kind: Kind,
+        /// The collection.
+        collection: String,
+        /// The resource on the server, as `conflicts` printed it.
+        href: String,
+        /// Which side wins.
+        #[arg(value_enum)]
+        side: Side,
+    },
     /// Print changes as syzygyd announces them, until interrupted.
     Watch,
 }
@@ -103,6 +166,23 @@ enum Command {
 enum Kind {
     Calendar,
     Book,
+}
+
+impl From<Kind> for CollectionKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Calendar => CollectionKind::Calendar,
+            Kind::Book => CollectionKind::AddressBook,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Side {
+    /// Keep this device's side.
+    Local,
+    /// Take the server's side.
+    Remote,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -138,40 +218,13 @@ async fn run(command: Command) -> Result<(), Error> {
             kind,
             collection,
             uid,
-        } => {
-            let item = match kind {
-                Kind::Calendar => client.calendar_item(&collection, &uid).await?,
-                Kind::Book => client.contact_item(&collection, &uid).await?,
-            };
-            eprintln!("revision {}", item.revision);
-            print!("{}", item.text);
-            Ok(())
-        }
+        } => item(&client, kind, &collection, &uid).await,
         Command::Put {
             kind,
             collection,
             uid,
             if_revision,
-        } => {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-                .map_err(|error| Error::InvalidArgument(format!("cannot read stdin: {error}")))?;
-            let if_revision = if_revision.as_deref();
-            let revision = match kind {
-                Kind::Calendar => {
-                    client
-                        .put_calendar_item(&collection, &uid, &text, if_revision)
-                        .await?
-                }
-                Kind::Book => {
-                    client
-                        .put_contact_item(&collection, &uid, &text, if_revision)
-                        .await?
-                }
-            };
-            println!("{revision}");
-            Ok(())
-        }
+        } => put(&client, kind, &collection, &uid, if_revision.as_deref()).await,
         Command::Rm {
             kind,
             collection,
@@ -190,18 +243,156 @@ async fn run(command: Command) -> Result<(), Error> {
             }
         },
         Command::NewCollection { kind, name, color } => {
-            let kind = match kind {
-                Kind::Calendar => CollectionKind::Calendar,
-                Kind::Book => CollectionKind::AddressBook,
-            };
+            let kind = kind.into();
             let id = client
                 .create_collection(kind, &name, color.as_deref())
                 .await?;
             println!("{id}");
             Ok(())
         }
+        Command::RmCollection { kind, id } => client.delete_collection(kind.into(), &id).await,
+        Command::Subscribe { name, url, color } => {
+            println!("{}", client.subscribe(&name, &url, color.as_deref()).await?);
+            Ok(())
+        }
+        Command::Accounts => accounts(&client).await,
+        Command::Providers => providers(&client).await,
+        Command::AddAccount {
+            username,
+            provider,
+            url,
+            name,
+        } => {
+            let account = NewAccount {
+                provider: provider.as_deref(),
+                url: url.as_deref(),
+                name: name.as_deref(),
+                username: &username,
+            };
+            add_account(&client, account).await
+        }
+        Command::RmAccount { id, keep_copies } => client.remove_account(&id, keep_copies).await,
+        Command::Sync { account } => {
+            for status in client.sync(account.as_deref()).await? {
+                print_status(&status);
+            }
+            Ok(())
+        }
+        Command::Conflicts => conflicts(&client).await,
+        Command::Resolve {
+            kind,
+            collection,
+            href,
+            side,
+        } => match side {
+            Side::Local => {
+                client
+                    .keep_local(kind.into(), &collection, &href, None)
+                    .await
+            }
+            Side::Remote => client.take_remote(kind.into(), &collection, &href).await,
+        },
         Command::Watch => watch(&client).await,
     }
+}
+
+async fn item(client: &Client, kind: Kind, collection: &str, uid: &str) -> Result<(), Error> {
+    let item = match kind {
+        Kind::Calendar => client.calendar_item(collection, uid).await?,
+        Kind::Book => client.contact_item(collection, uid).await?,
+    };
+    eprintln!("revision {}", item.revision);
+    print!("{}", item.text);
+    Ok(())
+}
+
+async fn put(
+    client: &Client,
+    kind: Kind,
+    collection: &str,
+    uid: &str,
+    if_revision: Option<&str>,
+) -> Result<(), Error> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+        .map_err(|error| Error::InvalidArgument(format!("cannot read stdin: {error}")))?;
+    let revision = match kind {
+        Kind::Calendar => {
+            client
+                .put_calendar_item(collection, uid, &text, if_revision)
+                .await?
+        }
+        Kind::Book => {
+            client
+                .put_contact_item(collection, uid, &text, if_revision)
+                .await?
+        }
+    };
+    println!("{revision}");
+    Ok(())
+}
+
+async fn accounts(client: &Client) -> Result<(), Error> {
+    for account in client.accounts().await? {
+        let enabled = if account.enabled { "" } else { "\tdisabled" };
+        println!(
+            "{}\t{}\t{}\t{}{enabled}",
+            account.id, account.display_name, account.username, account.url
+        );
+    }
+    Ok(())
+}
+
+async fn providers(client: &Client) -> Result<(), Error> {
+    for provider in client.providers().await? {
+        let usable = if provider.usable {
+            ""
+        } else {
+            "\tnot usable here"
+        };
+        println!(
+            "{}\t{:?}\t{}{usable}",
+            provider.id, provider.auth, provider.name
+        );
+    }
+    Ok(())
+}
+
+/// What `add-account` was told.
+struct NewAccount<'a> {
+    provider: Option<&'a str>,
+    url: Option<&'a str>,
+    name: Option<&'a str>,
+    username: &'a str,
+}
+
+async fn add_account(client: &Client, account: NewAccount<'_>) -> Result<(), Error> {
+    let mut password = String::new();
+    std::io::stdin()
+        .read_line(&mut password)
+        .map_err(|error| Error::InvalidArgument(format!("cannot read stdin: {error}")))?;
+    let password = password.trim_end_matches(['\r', '\n']);
+    let id = client
+        .add_password_account(
+            account.provider,
+            account.url,
+            account.name,
+            account.username,
+            password,
+        )
+        .await?;
+    println!("{id}");
+    Ok(())
+}
+
+async fn conflicts(client: &Client) -> Result<(), Error> {
+    for conflict in client.conflicts().await? {
+        println!(
+            "{:?}\t{}\t{}\t{:?}",
+            conflict.kind, conflict.collection, conflict.href, conflict.conflict
+        );
+    }
+    Ok(())
 }
 
 async fn collections(client: &Client) -> Result<(), Error> {
@@ -277,6 +468,13 @@ async fn watch(client: &Client) -> Result<(), Error> {
         match change {
             Change::Collections => println!("collections changed"),
             Change::Timezone(zone) => println!("timezone {zone}"),
+            Change::Accounts => println!("accounts changed"),
+            Change::Synced(statuses) => {
+                for status in &statuses {
+                    print_status(status);
+                }
+            }
+            Change::SyncOwner(owner) => println!("sync owner {owner}"),
             Change::Items {
                 collection,
                 added,
@@ -297,6 +495,25 @@ async fn watch(client: &Client) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn print_status(status: &AccountStatus) {
+    let problem = [&status.error, &status.contacts_error]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .map(|text| format!("\t{text}"))
+        .unwrap_or_default();
+    println!(
+        "{}\t{}\tfetched {} deleted {} pushed {} failed {} conflicts {} held {}{problem}",
+        status.account,
+        status.last_sync,
+        status.fetched,
+        status.deleted,
+        status.pushed,
+        status.failed,
+        status.conflicts,
+        status.held,
+    );
 }
 
 fn names(ids: &[String]) -> Vec<&str> {

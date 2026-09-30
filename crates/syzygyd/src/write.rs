@@ -34,6 +34,7 @@
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
+use cosmic_pim_caldav::{VdirStore, feed};
 use cosmic_pim_core::StoreError;
 use cosmic_pim_core::atomic::{self, FileState};
 use cosmic_pim_core::ical::{Removal, parse_ics, parse_todos, remove_by_uid};
@@ -58,14 +59,23 @@ pub enum SeriesEdit {
     DeleteOverride,
 }
 
+/// What a write did.
+pub struct Written<T> {
+    /// What the write answers with.
+    pub value: T,
+    /// Everything the rescans found, the write included, to announce.
+    pub changes: Changes,
+    /// Whether an upload or a deletion was queued for the server, which a
+    /// sync pass should come along to take.
+    pub queued: bool,
+}
+
 /// What a series edit left.
 pub struct SeriesOutcome {
     /// The UID of the new series a split started, if it started one.
     pub successor: Option<String>,
     /// The revision of the edited file, or empty if it is gone.
     pub revision: String,
-    /// Everything the rescans found, the edit included.
-    pub changes: Changes,
 }
 
 /// A file as the write found it.
@@ -85,7 +95,7 @@ impl State {
         uid: &str,
         text: &str,
         if_revision: &str,
-    ) -> Result<(String, Changes), Error> {
+    ) -> Result<Written<String>, Error> {
         let mut changes = self.refresh();
         let meta = self.writable(kind, collection)?.clone();
 
@@ -137,10 +147,14 @@ impl State {
                 atomic::write(&path, text, before.map(|b| b.state))?;
                 Ok(())
             });
-        settle(written, refusal)?;
+        let ((), queued) = settle(written, refusal)?;
 
         changes.extend(self.refresh());
-        Ok((revision(text.as_bytes()), changes))
+        Ok(Written {
+            value: revision(text.as_bytes()),
+            changes,
+            queued,
+        })
     }
 
     /// Removes `uid` from its file, and the file with it if nothing else is
@@ -151,7 +165,7 @@ impl State {
         collection: &str,
         uid: &str,
         if_revision: &str,
-    ) -> Result<Changes, Error> {
+    ) -> Result<Written<()>, Error> {
         if if_revision.is_empty() {
             return Err(Error::InvalidArgument(
                 "a removal names the revision it removes from".into(),
@@ -204,10 +218,14 @@ impl State {
                 }
             },
         );
-        settle(written, refusal)?;
+        let ((), queued) = settle(written, refusal)?;
 
         changes.extend(self.refresh());
-        Ok(changes)
+        Ok(Written {
+            value: (),
+            changes,
+            queued,
+        })
     }
 
     /// Edits the series `uid` at the instance `instance`, through cosmic-pim's
@@ -219,7 +237,7 @@ impl State {
         uid: &str,
         instance: DateTime<Utc>,
         if_revision: &str,
-    ) -> Result<SeriesOutcome, Error> {
+    ) -> Result<Written<SeriesOutcome>, Error> {
         let mut changes = self.refresh();
         self.writable(CollectionKind::Calendar, calendar)?;
         let located = self
@@ -267,25 +285,33 @@ impl State {
                     }
                 }
             });
-        let successor = settle(written, refusal)?;
+        let (successor, mut queued) = settle(written, refusal)?;
 
         // The new series is a file of its own, which `save_and_queue` could
         // not be told about beforehand. A sync pass cannot take a file it has
         // never seen for its own, so queueing it second leaves no gap.
-        if let Some(successor) = &successor
-            && let Err(error) = cosmic_pim_sync::queue_save(&root, calendar, &successor.file_name)
-        {
-            tracing::warn!(%error, uid = successor.uid, "the new series is saved but not queued for upload");
+        if let Some(successor) = &successor {
+            match cosmic_pim_sync::queue_save(&root, calendar, &successor.file_name) {
+                Ok(was_queued) => queued |= was_queued,
+                Err(error) => tracing::warn!(
+                    %error,
+                    uid = successor.uid,
+                    "the new series is saved but not queued for upload"
+                ),
+            }
         }
 
         changes.extend(self.refresh());
         let revision = std::fs::read(&located.path)
             .map(|bytes| revision(&bytes))
             .unwrap_or_default();
-        Ok(SeriesOutcome {
-            successor: successor.map(|event| event.uid),
-            revision,
+        Ok(Written {
+            value: SeriesOutcome {
+                successor: successor.map(|event| event.uid),
+                revision,
+            },
             changes,
+            queued,
         })
     }
 
@@ -339,6 +365,53 @@ impl State {
         Ok(changes)
     }
 
+    /// Deletes a local collection, or a feed subscription, with everything
+    /// in it. One bound to an account is refused: the next sync would only
+    /// bring it back, and cosmic-pim cannot delete it on the server.
+    pub fn delete_collection(&mut self, kind: CollectionKind, id: &str) -> Result<Changes, Error> {
+        let mut changes = self.refresh();
+        let meta = self
+            .catalog
+            .meta(kind, id)
+            .ok_or_else(|| crate::worker::not_found_collection(kind, id))?
+            .clone();
+        let bound = !feed::is_feed(&meta.path)
+            && !cosmic_pim_caldav::is_local_only(&meta.path)
+            && VdirStore::open(meta.clone()).is_ok_and(|store| store.href().is_some());
+        if bound {
+            return Err(Error::ReadOnly(format!(
+                "{} syncs with an account; remove the account, or the collection on the server",
+                meta.name
+            )));
+        }
+        std::fs::remove_dir_all(&meta.path).map_err(|error| {
+            Error::Failed(format!("cannot delete {}: {error}", meta.path.display()))
+        })?;
+        changes.extend(self.refresh());
+        Ok(changes)
+    }
+
+    /// Makes a feed subscription, not fetched yet, and returns its id and
+    /// directory.
+    pub fn subscribe(
+        &mut self,
+        name: &str,
+        url: &str,
+        color: &str,
+    ) -> Result<(String, std::path::PathBuf), Error> {
+        let name = collection_name(name)?;
+        let color = if color.is_empty() {
+            DEFAULT_CALENDAR_COLOR
+        } else {
+            parse_color(color)?
+        };
+        let meta = feed::subscribe(&self.root(CollectionKind::Calendar), name, url, color, None)
+            .map_err(|error| {
+                Error::InvalidArgument(format!("cannot subscribe to “{url}”: {error}"))
+            })?;
+        Ok((meta.id, meta.path))
+    }
+
     fn writable(&self, kind: CollectionKind, id: &str) -> Result<&CalendarMeta, Error> {
         let meta = self
             .catalog
@@ -389,11 +462,12 @@ fn refuse<T>(refusal: &mut Option<Error>, error: Error) -> Result<T, StoreError>
     Err(StoreError::Io(std::io::Error::other("refused")))
 }
 
-/// What a `save_and_queue` came to: the write's value, or why there was none.
+/// What a `save_and_queue` came to: the write's value and whether it was
+/// queued for upload, or why there was no write.
 fn settle<T>(
     written: cosmic_pim_sync::Result<cosmic_pim_sync::Saved<T>>,
     refusal: Option<Error>,
-) -> Result<T, Error> {
+) -> Result<(T, bool), Error> {
     if let Some(refusal) = refusal {
         return Err(refusal);
     }
@@ -410,12 +484,16 @@ fn settle<T>(
         }
         other => Error::Failed(other.to_string()),
     })?;
-    if let Err(error) = saved.queued {
-        // On disk, and staying there; the next write or sync pass that
-        // queues this file takes it along.
-        tracing::warn!(%error, "saved, but not queued for upload");
-    }
-    Ok(saved.value)
+    let queued = match saved.queued {
+        Ok(queued) => queued,
+        Err(error) => {
+            // On disk, and staying there; the next write or sync pass that
+            // queues this file takes it along.
+            tracing::warn!(%error, "saved, but not queued for upload");
+            false
+        }
+    };
+    Ok((saved.value, queued))
 }
 
 /// The UIDs of the items in `text`, each once.

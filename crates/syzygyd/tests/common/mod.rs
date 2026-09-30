@@ -139,7 +139,16 @@ impl Data {
             calendars: self.calendars(),
             contacts: self.contacts(),
             index: self.index(),
+            accounts: self.dir.path().join("config/accounts.toml"),
+            secrets: self.dir.path().join("secrets"),
+            providers: self.dir.path().join("config/providers"),
+            // Never the developer's real keyring.
+            keyring: false,
             timezone_check: Duration::from_secs(3600),
+            // Tests ask for passes when they want them.
+            sync_interval: Duration::from_secs(3600),
+            sync_after_write: Duration::from_millis(200),
+            follow_system: false,
         }
     }
 

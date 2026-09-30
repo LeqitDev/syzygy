@@ -22,7 +22,8 @@
 #![allow(missing_docs)]
 
 use crate::{
-    Collection, CollectionKind, ContactSummary, Error, Item, ItemRef, Occurrence, TodoSummary,
+    AccountStatus, Collection, CollectionKind, Conflict, ContactSummary, Error, Item, ItemRef,
+    Occurrence, TodoSummary,
 };
 
 /// Collections, and the changes to them and to what is in them.
@@ -39,6 +40,16 @@ pub trait Collections1 {
     /// Creates a local collection named `name`, colored `color` (`#rrggbb`,
     /// or empty for the default), and returns its id, derived from the name.
     fn create(&self, kind: CollectionKind, name: &str, color: &str) -> Result<String, Error>;
+
+    /// Subscribes to the ICS feed at `url` (`https`, `http` or `webcal`) as a
+    /// read-only calendar, fetches it once, and returns its id. It is
+    /// refreshed with every sync pass once it is due.
+    fn subscribe(&self, name: &str, url: &str, color: &str) -> Result<String, Error>;
+
+    /// Deletes a local collection, or unsubscribes from a feed, with
+    /// everything in it. A collection that syncs with an account is refused:
+    /// remove the account, or the collection on the server.
+    fn delete(&self, kind: CollectionKind, id: &str) -> Result<(), Error>;
 
     /// Renames and recolors a collection. An empty `color` keeps the one it
     /// has.
@@ -211,4 +222,107 @@ pub trait Contacts1 {
     /// Removes the contact `uid`, and its file with it unless other cards
     /// share the file.
     fn remove(&self, book: &str, uid: &str, if_revision: &str) -> Result<(), Error>;
+}
+
+pub use accounts::Accounts1Proxy;
+
+/// In a module of its own: its `Changed` signal would otherwise clash with
+/// `Collections1`'s in the types the proxy macro generates.
+mod accounts {
+    #![allow(missing_docs)]
+
+    use crate::{Account, Error, Provider};
+
+    /// Accounts: where calendars and address books sync from.
+    #[zbus::proxy(
+        interface = "io.github.leqitdev.Syzygy.Accounts1",
+        default_service = "io.github.leqitdev.Syzygy",
+        default_path = "/io/github/leqitdev/Syzygy"
+    )]
+    pub trait Accounts1 {
+        /// Every account, enabled or not.
+        fn list(&self) -> Result<Vec<Account>, Error>;
+
+        /// The services an account can be made for.
+        fn providers(&self) -> Result<Vec<Provider>, Error>;
+
+        /// Adds an account that signs in with a password, and returns its id.
+        /// With a `provider`, its manifest supplies the URL; without one, `url`
+        /// is where discovery starts. An empty `display_name` takes the
+        /// provider's name, or the user name.
+        ///
+        /// Unless another program owns sync, the account is synced before this
+        /// answers, and one that cannot be reached or signed in to is not
+        /// kept. The password is stored in the keyring, or cosmic-pim's
+        /// encrypted fallback, and never leaves the daemon again.
+        fn add_password(
+            &self,
+            provider: &str,
+            display_name: &str,
+            url: &str,
+            username: &str,
+            password: &str,
+        ) -> Result<String, Error>;
+
+        /// Replaces an account's password.
+        fn set_password(&self, id: &str, password: &str) -> Result<(), Error>;
+
+        /// Turns syncing an account on or off.
+        fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), Error>;
+
+        /// Removes an account and forgets its secret. Its collections stay as
+        /// local ones when `keep_copies` is true, and are deleted otherwise;
+        /// nothing on the server is touched either way.
+        fn remove(&self, id: &str, keep_copies: bool) -> Result<(), Error>;
+
+        /// An account was added, removed or changed.
+        #[zbus(signal)]
+        fn changed(&self) -> zbus::Result<()>;
+    }
+}
+
+/// Sync.
+#[zbus::proxy(
+    interface = "io.github.leqitdev.Syzygy.Sync1",
+    default_service = "io.github.leqitdev.Syzygy",
+    default_path = "/io/github/leqitdev/Syzygy"
+)]
+pub trait Sync1 {
+    /// Syncs one account, or every enabled one when `account` is empty, and
+    /// answers when the pass is over. A pass already running is waited for
+    /// rather than doubled.
+    fn sync(&self, account: &str) -> Result<Vec<AccountStatus>, Error>;
+
+    /// How each account's last pass went.
+    fn status(&self) -> Result<Vec<AccountStatus>, Error>;
+
+    /// Every conflict waiting for a decision.
+    fn conflicts(&self) -> Result<Vec<Conflict>, Error>;
+
+    /// Settles a conflict for this device's side. `merged`, if not empty, is
+    /// the text to keep instead of the local one.
+    fn keep_local(
+        &self,
+        kind: CollectionKind,
+        collection: &str,
+        href: &str,
+        merged: &str,
+    ) -> Result<(), Error>;
+
+    /// Settles a conflict for the server's side.
+    fn take_remote(&self, kind: CollectionKind, collection: &str, href: &str) -> Result<(), Error>;
+
+    /// A pass ended.
+    #[zbus(signal)]
+    fn finished(&self, statuses: Vec<AccountStatus>) -> zbus::Result<()>;
+
+    /// The bus name of whoever syncs: `syzygyd`'s own, or that of another
+    /// sync owner running on the session (Slate's daemon), which `syzygyd`
+    /// then defers to and forwards `Sync` to.
+    #[zbus(property)]
+    fn owner(&self) -> zbus::Result<String>;
+
+    /// Whether a pass is running.
+    #[zbus(property)]
+    fn syncing(&self) -> zbus::Result<bool>;
 }

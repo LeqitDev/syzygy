@@ -50,6 +50,10 @@ pub struct Collection {
     /// Whether writes to it will be refused: a feed subscription, or a
     /// directory the user cannot write to.
     pub read_only: bool,
+    /// The id of the account it syncs with, or empty for a local collection.
+    pub account: String,
+    /// Whether it is an ICS feed subscription.
+    pub feed: bool,
 }
 
 /// One item in a change notification.
@@ -162,4 +166,120 @@ pub struct Item {
     pub text: String,
     /// A hash of `text`, to name this version of it in later writes.
     pub revision: String,
+}
+
+/// How an account signs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[zvariant(signature = "s")]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthKind {
+    /// `"password"`: a password, usually an app password.
+    Password,
+    /// `"oauth"`: an OAuth 2.0 grant.
+    Oauth,
+}
+
+/// A calendar and contacts account. Its password or grant stays in the
+/// daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Account {
+    /// A stable id.
+    pub id: String,
+    /// The name to show.
+    pub display_name: String,
+    /// The provider it was made from (`fastmail`, `google`, …), or empty.
+    pub provider: String,
+    /// Where discovery starts: a server root, a principal URL or a calendar
+    /// home.
+    pub url: String,
+    /// The user name it signs in with.
+    pub username: String,
+    /// How it signs in.
+    pub auth: AuthKind,
+    /// Whether it is synced.
+    pub enabled: bool,
+}
+
+/// A service an account can be made for, from cosmic-pim's provider
+/// manifests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Provider {
+    /// Its id, for `AddPassword`.
+    pub id: String,
+    /// The name to show.
+    pub name: String,
+    /// How its accounts sign in.
+    pub auth: AuthKind,
+    /// Whether an account can be made for it here: an OAuth provider needs a
+    /// client id configured first.
+    pub usable: bool,
+    /// What the sign-in dialog should say, such as "create an app password
+    /// first", or empty.
+    pub hint: String,
+}
+
+/// How an account's last sync went. Counts are only known for passes
+/// `syzygyd` ran itself; see `synced_by`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AccountStatus {
+    /// The account.
+    pub account: String,
+    /// When its last pass ended, in UTC, or empty if none has run.
+    pub last_sync: String,
+    /// The bus name of whoever ran that pass: `syzygyd`'s own, or that of
+    /// another sync owner it deferred to.
+    pub synced_by: String,
+    /// Resources brought down from the server.
+    pub fetched: u32,
+    /// Resources removed because the server removed them.
+    pub deleted: u32,
+    /// Local changes the server accepted.
+    pub pushed: u32,
+    /// Collections whose pass failed.
+    pub failed: u32,
+    /// Resources both sides changed, waiting for a decision; see
+    /// `Conflicts`.
+    pub conflicts: u32,
+    /// Local changes held back: a password to re-enter, no write access, a
+    /// stale edit.
+    pub held: u32,
+    /// Why the account failed before any collection was reached, or empty.
+    pub error: String,
+    /// Why its address books were not reached, or empty.
+    pub contacts_error: String,
+}
+
+/// Which two changes collided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[zvariant(signature = "s")]
+#[serde(rename_all = "kebab-case")]
+pub enum ConflictKind {
+    /// `"both-edited"`: both sides changed it. Taking the remote side writes
+    /// the server's text; keeping the local side pushes this device's.
+    BothEdited,
+    /// `"deleted-on-server"`: the server deleted what was changed here.
+    /// Taking the remote side deletes it here; keeping the local side
+    /// creates it on the server again.
+    DeletedOnServer,
+    /// `"deleted-here"`: it was deleted here and changed on the server.
+    /// Taking the remote side restores it; keeping the local side deletes it
+    /// on the server.
+    DeletedHere,
+}
+
+/// A resource both sides changed, held until someone decides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Conflict {
+    /// What the collection holds.
+    pub kind: CollectionKind,
+    /// The collection.
+    pub collection: String,
+    /// The resource on the server, which names the conflict.
+    pub href: String,
+    /// Which changes collided.
+    pub conflict: ConflictKind,
+    /// The local text, or empty if the local change was a deletion.
+    pub local: String,
+    /// The server's text, or empty if the server's change was a deletion.
+    pub remote: String,
 }

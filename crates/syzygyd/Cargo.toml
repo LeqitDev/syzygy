@@ -10,10 +10,12 @@ license = "GPL-3.0-or-later"
 blake3.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
-# Accounts and sync arrive in phase 3.
 cosmic-pim-accounts.workspace = true
+# Collections bound to servers, their conflicts, and ICS feeds.
+cosmic-pim-caldav.workspace = true
 cosmic-pim-core.workspace = true
 cosmic-pim-sync.workspace = true
+futures-util.workspace = true
 syzygy-proto.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -21,10 +23,6 @@ tracing-subscriber.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
-# To bind collections to a server, and read their upload queues, as a sync
-# pass would leave them.
-cosmic-pim-caldav.workspace = true
-futures-util.workspace = true
 syzygy-client = { workspace = true, features = ["model"] }
 tempfile.workspace = true
 

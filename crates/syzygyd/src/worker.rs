@@ -107,13 +107,15 @@ impl State {
 
     /// Every collection, calendars first.
     pub fn collections(&self) -> Vec<Collection> {
+        let owners = crate::accounts::owners(&self.options.accounts, &self.options.secrets);
+        let owners = &owners;
         [CollectionKind::Calendar, CollectionKind::AddressBook]
             .into_iter()
             .flat_map(|kind| {
                 self.catalog
                     .collections(kind)
                     .into_iter()
-                    .map(move |meta| wire::collection(kind, meta))
+                    .map(move |meta| wire::collection(kind, meta, owners))
             })
             .collect()
     }

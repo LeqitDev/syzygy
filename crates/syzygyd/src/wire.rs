@@ -6,20 +6,36 @@
 use chrono::{
     DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, SecondsFormat, TimeZone, Utc,
 };
+use std::collections::BTreeMap;
+
 use chrono_tz::Tz;
 use cosmic_pim_core::model::{self, CalendarMeta, Contact, EventTime, Todo};
 use syzygy_proto::{
     Collection, CollectionKind, ContactSummary, Occurrence, TodoStatus, TodoSummary,
 };
 
-/// A collection as `List` shows it.
-pub fn collection(kind: CollectionKind, meta: &CalendarMeta) -> Collection {
+/// A collection as `List` shows it; `owners` names the account each bound
+/// href belongs to.
+pub fn collection(
+    kind: CollectionKind,
+    meta: &CalendarMeta,
+    owners: &BTreeMap<String, String>,
+) -> Collection {
+    let account = if cosmic_pim_caldav::is_local_only(&meta.path) {
+        None
+    } else {
+        cosmic_pim_caldav::VdirStore::open(meta.clone())
+            .ok()
+            .and_then(|store| store.href().and_then(|href| owners.get(href).cloned()))
+    };
     Collection {
         kind,
         id: meta.id.clone(),
         name: meta.name.clone(),
         color: meta.color.to_hex(),
         read_only: meta.read_only,
+        account: account.unwrap_or_default(),
+        feed: cosmic_pim_caldav::feed::is_feed(&meta.path),
     }
 }
 

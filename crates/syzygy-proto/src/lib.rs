@@ -19,6 +19,8 @@
 //! - `Tasks1` lists tasks.
 //! - `Contacts1` lists and searches contacts and hands them out as their
 //!   stored vCard text.
+//! - `Accounts1` adds and removes the accounts collections sync with.
+//! - `Sync1` runs and reports sync passes, and settles conflicts.
 //!
 //! Collections are named by their kind and their directory name: a calendar
 //! and an address book may both be called `personal`. Items are named by the
@@ -44,12 +46,12 @@ mod types;
 
 pub use error::Error;
 pub use proxy::{
-    Calendar1Proxy, Collections1Proxy, Contacts1Proxy, ItemsChanged, ItemsChangedArgs,
-    ItemsChangedStream, Tasks1Proxy,
+    Accounts1Proxy, Calendar1Proxy, Collections1Proxy, Contacts1Proxy, ItemsChanged,
+    ItemsChangedArgs, ItemsChangedStream, Sync1Proxy, Tasks1Proxy,
 };
 pub use types::{
-    Collection, CollectionKind, ContactSummary, Item, ItemKind, ItemRef, Occurrence, TodoStatus,
-    TodoSummary,
+    Account, AccountStatus, AuthKind, Collection, CollectionKind, Conflict, ConflictKind,
+    ContactSummary, Item, ItemKind, ItemRef, Occurrence, Provider, TodoStatus, TodoSummary,
 };
 
 /// The well-known name `syzygyd` owns on the session bus.
@@ -70,6 +72,12 @@ pub const TASKS_INTERFACE: &str = "io.github.leqitdev.Syzygy.Tasks1";
 /// Contacts.
 pub const CONTACTS_INTERFACE: &str = "io.github.leqitdev.Syzygy.Contacts1";
 
+/// Accounts.
+pub const ACCOUNTS_INTERFACE: &str = "io.github.leqitdev.Syzygy.Accounts1";
+
+/// Sync.
+pub const SYNC_INTERFACE: &str = "io.github.leqitdev.Syzygy.Sync1";
+
 /// The prefix of every error name `syzygyd` answers with.
 pub const ERROR_PREFIX: &str = "io.github.leqitdev.Syzygy.Error";
 
@@ -89,6 +97,8 @@ mod tests {
             (Calendar1Proxy::INTERFACE, CALENDAR_INTERFACE),
             (Tasks1Proxy::INTERFACE, TASKS_INTERFACE),
             (Contacts1Proxy::INTERFACE, CONTACTS_INTERFACE),
+            (Accounts1Proxy::INTERFACE, ACCOUNTS_INTERFACE),
+            (Sync1Proxy::INTERFACE, SYNC_INTERFACE),
         ];
         for (interface, expected) in proxies {
             assert_eq!(

@@ -43,9 +43,12 @@ use std::pin::Pin;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
 use futures_util::{Stream, StreamExt};
-use syzygy_proto::{Calendar1Proxy, Collections1Proxy, Contacts1Proxy, Tasks1Proxy};
 pub use syzygy_proto::{
-    Collection, CollectionKind, ContactSummary, Error, Item, ItemKind, ItemRef, TodoStatus,
+    Account, AccountStatus, AuthKind, Collection, CollectionKind, Conflict, ConflictKind,
+    ContactSummary, Error, Item, ItemKind, ItemRef, Provider, TodoStatus,
+};
+use syzygy_proto::{
+    Accounts1Proxy, Calendar1Proxy, Collections1Proxy, Contacts1Proxy, Sync1Proxy, Tasks1Proxy,
 };
 
 #[cfg(feature = "model")]
@@ -60,6 +63,8 @@ pub struct Client {
     calendar: Calendar1Proxy<'static>,
     tasks: Tasks1Proxy<'static>,
     contacts: Contacts1Proxy<'static>,
+    accounts: Accounts1Proxy<'static>,
+    sync: Sync1Proxy<'static>,
 }
 
 impl Client {
@@ -77,6 +82,8 @@ impl Client {
             calendar: Calendar1Proxy::new(&connection).await?,
             tasks: Tasks1Proxy::new(&connection).await?,
             contacts: Contacts1Proxy::new(&connection).await?,
+            accounts: Accounts1Proxy::new(&connection).await?,
+            sync: Sync1Proxy::new(&connection).await?,
         })
     }
 
@@ -284,6 +291,116 @@ impl Client {
         self.collections.update(kind, id, name, color).await
     }
 
+    /// Every account.
+    pub async fn accounts(&self) -> Result<Vec<Account>, Error> {
+        self.accounts.list().await
+    }
+
+    /// The services an account can be made for.
+    pub async fn providers(&self) -> Result<Vec<Provider>, Error> {
+        self.accounts.providers().await
+    }
+
+    /// Adds an account that signs in with a password, and returns its id:
+    /// for a `provider`, whose manifest knows the URL, or for a server at
+    /// `url`. Unless another program owns sync, the account is synced first,
+    /// and refused if that fails.
+    pub async fn add_password_account(
+        &self,
+        provider: Option<&str>,
+        url: Option<&str>,
+        display_name: Option<&str>,
+        username: &str,
+        password: &str,
+    ) -> Result<String, Error> {
+        self.accounts
+            .add_password(
+                provider.unwrap_or_default(),
+                display_name.unwrap_or_default(),
+                url.unwrap_or_default(),
+                username,
+                password,
+            )
+            .await
+    }
+
+    /// Replaces an account's password.
+    pub async fn set_account_password(&self, id: &str, password: &str) -> Result<(), Error> {
+        self.accounts.set_password(id, password).await
+    }
+
+    /// Turns syncing an account on or off.
+    pub async fn set_account_enabled(&self, id: &str, enabled: bool) -> Result<(), Error> {
+        self.accounts.set_enabled(id, enabled).await
+    }
+
+    /// Removes an account, keeping its collections as local ones or
+    /// deleting them.
+    pub async fn remove_account(&self, id: &str, keep_copies: bool) -> Result<(), Error> {
+        self.accounts.remove(id, keep_copies).await
+    }
+
+    /// Syncs one account, or all enabled ones, and answers when the pass is
+    /// over.
+    pub async fn sync(&self, account: Option<&str>) -> Result<Vec<AccountStatus>, Error> {
+        self.sync.sync(account.unwrap_or_default()).await
+    }
+
+    /// How each account's last pass went.
+    pub async fn sync_status(&self) -> Result<Vec<AccountStatus>, Error> {
+        self.sync.status().await
+    }
+
+    /// The bus name of whoever runs sync passes.
+    pub async fn sync_owner(&self) -> Result<String, Error> {
+        Ok(self.sync.owner().await?)
+    }
+
+    /// Every conflict waiting for a decision.
+    pub async fn conflicts(&self) -> Result<Vec<Conflict>, Error> {
+        self.sync.conflicts().await
+    }
+
+    /// Settles a conflict for this device's side, or for `merged` instead
+    /// of it.
+    pub async fn keep_local(
+        &self,
+        kind: CollectionKind,
+        collection: &str,
+        href: &str,
+        merged: Option<&str>,
+    ) -> Result<(), Error> {
+        let merged = merged.unwrap_or_default();
+        self.sync.keep_local(kind, collection, href, merged).await
+    }
+
+    /// Settles a conflict for the server's side.
+    pub async fn take_remote(
+        &self,
+        kind: CollectionKind,
+        collection: &str,
+        href: &str,
+    ) -> Result<(), Error> {
+        self.sync.take_remote(kind, collection, href).await
+    }
+
+    /// Subscribes to an ICS feed as a read-only calendar and returns its id.
+    pub async fn subscribe(
+        &self,
+        name: &str,
+        url: &str,
+        color: Option<&str>,
+    ) -> Result<String, Error> {
+        self.collections
+            .subscribe(name, url, color.unwrap_or_default())
+            .await
+    }
+
+    /// Deletes a local collection, or unsubscribes from a feed.
+    pub async fn delete_collection(&self, kind: CollectionKind, id: &str) -> Result<(), Error> {
+        self.collections.delete(kind, id).await
+    }
+
     /// Every change from now on, from `syzygyd` or anything else that
     /// writes the files, as one stream.
     pub async fn changes(&self) -> Result<Pin<Box<dyn Stream<Item = Change> + Send>>, Error> {
@@ -321,10 +438,37 @@ impl Client {
                 }
                 std::future::ready(changed.then_some(Change::Timezone(value)))
             });
-        Ok(Box::pin(futures_util::stream::select(
-            collections,
-            futures_util::stream::select(items, timezone),
-        )))
+        let accounts = self
+            .accounts
+            .receive_changed()
+            .await?
+            .map(|_| Change::Accounts);
+        let synced = self
+            .sync
+            .receive_finished()
+            .await?
+            .filter_map(|signal| async move { Some(Change::Synced(signal.args().ok()?.statuses)) });
+        let mut sync_owner = self.sync.owner().await?;
+        let owners = self
+            .sync
+            .receive_owner_changed()
+            .await
+            .filter_map(|change| async move { change.get().await.ok() })
+            .filter_map(move |owner| {
+                let changed = owner != sync_owner;
+                if changed {
+                    sync_owner.clone_from(&owner);
+                }
+                std::future::ready(changed.then_some(Change::SyncOwner(owner)))
+            });
+        Ok(Box::pin(futures_util::stream::select_all([
+            collections.boxed(),
+            items.boxed(),
+            timezone.boxed(),
+            accounts.boxed(),
+            synced.boxed(),
+            owners.boxed(),
+        ])))
     }
 }
 
@@ -351,6 +495,13 @@ pub enum Change {
     /// Local dates are now read in this timezone; occurrences are worth
     /// fetching again.
     Timezone(String),
+    /// An account was added, removed or changed.
+    Accounts,
+    /// A sync pass ended, with how it went for each account in it.
+    Synced(Vec<AccountStatus>),
+    /// Sync is now run by this bus name: `syzygyd`'s own, or another sync
+    /// owner it defers to.
+    SyncOwner(String),
 }
 
 /// A point or a day in time, as events and tasks give them.
