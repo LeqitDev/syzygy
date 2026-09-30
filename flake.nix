@@ -54,10 +54,18 @@
           nativeCheckInputs = [ pkgs.dbus pkgs.radicale ];
 
           # The daemon goes to libexec, since only the bus starts it, with the
-          # files that let the session bus do so. syzygyctl stays in bin.
+          # files that let the session bus do so; so does the launcher plugin,
+          # which pop-launcher starts. syzygyctl stays in bin.
           postInstall = ''
             mkdir -p $out/libexec $out/share/dbus-1/services $out/lib/systemd/user
             mv $out/bin/syzygyd $out/libexec/syzygyd
+            mv $out/bin/syzygy-launcher $out/libexec/syzygy-launcher
+            for plugin in agenda todo who; do
+              mkdir -p $out/share/pop-launcher/plugins/syzygy-$plugin
+              substitute data/launcher/syzygy-$plugin.ron.in \
+                $out/share/pop-launcher/plugins/syzygy-$plugin/plugin.ron \
+                --subst-var-by libexecdir $out/libexec
+            done
             substitute data/io.github.leqitdev.Syzygy.service.in \
               $out/share/dbus-1/services/io.github.leqitdev.Syzygy.service \
               --subst-var-by libexecdir $out/libexec

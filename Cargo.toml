@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/syzygy-client",
+    "crates/syzygy-launcher",
     "crates/syzygy-proto",
     "crates/syzygyctl",
     "crates/syzygyd",

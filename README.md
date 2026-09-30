@@ -15,14 +15,15 @@ readable by khal, khard and the Slate and Circle apps alike.
 
 ## Status
 
-Phase 5 is done. `syzygyd` serves calendars, tasks and contacts on
+Phase 6 is done. `syzygyd` serves calendars, tasks and contacts on
 `io.github.leqitdev.Syzygy`, for reading and writing, and announces every
 change to them, whoever made it. It syncs CalDAV and CardDAV accounts, the same
 ones Slate, Circle and Envelope use, from the start of the session, and fires
 the alarms of events and tasks as desktop notifications. It leaves syncing to
 Slate's daemon while that runs, and reminders to Slate while either the daemon
 or the app runs, so nothing is done twice. Google accounts added in COSMIC
-Accounts are picked up and synced with the tokens it hands out.
+Accounts are picked up and synced with the tokens it hands out. In the COSMIC
+launcher, `agenda`, `todo` and `who` search events, tasks and contacts.
 
 The design and the phased plan are in [`docs/design.md`](docs/design.md).
 
@@ -39,8 +40,24 @@ git submodule update --init
 `nix develop` provides the toolchain cosmic-pim is pinned to (Rust 1.98.1),
 together with everything the tests need. `nix build` builds the package.
 
+## On NixOS
+
+The flake has a NixOS module:
+
+```nix
+{
+  imports = [ syzygy.nixosModules.default ];
+  services.syzygy = {
+    enable = true;
+    syncInterval = 10;   # minutes; 5 by default
+    # useKeyring = false;       credentials in cosmic-pim's encrypted file
+    # launcher.enable = false;  no launcher plugins
+  };
+}
+```
+
 ## License
 
 `syzygy-proto` and `syzygy-client` are MPL-2.0, like the cosmic-pim crates
-they sit beside, so any app can link them. `syzygyd` and `syzygyctl` are
-GPL-3.0-or-later. The license texts are in [`LICENSES/`](LICENSES).
+they sit beside, so any app can link them. `syzygyd`, `syzygyctl` and
+`syzygy-launcher` are GPL-3.0-or-later. The license texts are in [`LICENSES/`](LICENSES).

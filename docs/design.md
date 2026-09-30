@@ -128,8 +128,9 @@ disk (cosmic-pim's): vdir = truth · index.sqlite = shared cache · accounts.tom
 | `crates/syzygy-client` | Typed async API and a change stream. Feature `model` parses items into cosmic-pim's types |
 | `crates/syzygyd` | The daemon: lib + main, so tests can drive it in-process |
 | `crates/syzygyctl` | Command-line client for looking and watching |
+| `crates/syzygy-launcher` | pop-launcher plugins for the COSMIC launcher: `agenda`, `todo`, `who` |
 | `external/cosmic-pim` | The submodule |
-| `data/`, `nix/` | D-Bus service file, systemd user unit, NixOS module and VM test |
+| `data/`, `nix/` | D-Bus service file, systemd user unit, launcher plugin files, NixOS module and VM test |
 
 ## Phases
 
@@ -291,7 +292,7 @@ What changed from the plan:
   - The `Owner` and `Syncing` properties, and a `Finished(statuses)` signal.
 - [x] **The scheduler** (`crates/syzygyd/src/sync.rs`) runs passes one at a time,
       through cosmic-pim-sync:
-  - every five minutes, and once at start;
+  - every five minutes (`SYZYGY_SYNC_INTERVAL`, in minutes), and once at start;
   - ten seconds after a write that queued an upload;
   - when NetworkManager reports `CONNECTED_GLOBAL`, and on resume (logind's
     `PrepareForSleep(false)`);
@@ -473,8 +474,61 @@ Known issues, for when it meets real Google:
 
 ### Phase 6: consumers and packaging
 
-- [ ] A pop-launcher plugin
-- [ ] NixOS module options
+- [x] **Plugins for the COSMIC launcher** (pop-launcher), in `crates/syzygy-launcher`.
+      Each has its own prefix:
+  - `agenda` lists the coming week's events. With more words, it finds the events from
+    a month back to half a year ahead whose title or place contains them. Choosing one
+    opens the calendar app, the default handler of `text/calendar`.
+  - `todo` lists open tasks, matched on title and categories. Choosing one, or "Mark
+    done" in its menu, marks it done. The write goes through cosmic-pim's patcher, so
+    only the status lines change, and it carries the revision, so a task changed
+    meanwhile is not overwritten.
+  - `who` finds contacts, as `Contacts1.Search` does, leaving out groups. Choosing one
+    writes them an email, or calls them if there is no address. The menu offers both.
+
+  A search shows twelve results at most. Everything goes through the bus, so the
+  plugin reads no files and holds no credentials. If `syzygyd` cannot be reached, it
+  still reports each search as finished, with nothing found, so the launcher does not
+  wait.
+- [x] **NixOS module options** (`nix/module.nix`), next to `enable` and `package`:
+  - `startWithSession` (default on): start with the graphical session, not only when
+    first asked;
+  - `syncInterval`: minutes between sync passes (default 5), which syzygyd reads from
+    `SYZYGY_SYNC_INTERVAL`;
+  - `useKeyring` (default on): turned off, it sets `COSMIC_PIM_NO_KEYRING` for syzygyd,
+    so credentials go to cosmic-pim's encrypted file;
+  - `logLevel`: the `SYZYGY_LOG` filter (default `info`);
+  - `launcher.enable` (default on): install the launcher plugins.
+- [x] **Gate:** `crates/syzygyd/tests/launcher.rs`, driving the plugin with
+      pop-launcher's requests against the daemon:
+  - [x] `agenda` lists the week ahead, a search finds an event three weeks out, and
+        choosing it asks for the calendar app;
+  - [x] choosing a task marks it done, from the result or its menu, and leaves the
+        rest of the task as it was;
+  - [x] choosing a contact writes an email, and the menu calls.
+
+  The VM test adds:
+  - [x] the options reach the unit's environment;
+  - [x] the plugins are in `/etc/pop-launcher/plugins`;
+  - [x] the binary the agenda plugin's `plugin.ron` names, run as pop-launcher runs
+        it, answers a search from `syzygyd`.
+
+What changed from the plan:
+
+- **Three plugins, one binary.** pop-launcher ignores `args` in `plugin.ron` and hands
+  every plugin the whole query, prefix included. Each plugin's file names the same
+  binary, which goes by the query's first word.
+- **Installed through `/etc`.** pop-launcher reads plugins from
+  `~/.local/share/pop-launcher/plugins`, `/etc/pop-launcher/plugins` and its own
+  package. A NixOS configuration can add only to `/etc`. The package carries the plugins
+  in `share/pop-launcher/plugins`, and the module links them into `/etc`.
+- **The protocol is written out, not imported.** The plugin models only the few
+  messages it uses, as Slate's plugin does, rather than depending on the `pop-launcher`
+  crate.
+- **An event opens the calendar app, not the event.** There is no common way to ask a
+  calendar app to show one event.
+- **Text is English**, as with the reminders.
+- **The Flatpak sample app and the time applet's agenda moved to Phase 7.**
 
 ### Phase 7: optional
 - [ ] Propose a suite-wide sync-owner bus name to cosmic-pim, so that Slate, Circle and

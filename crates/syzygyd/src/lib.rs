@@ -89,6 +89,9 @@ impl Options {
     /// `$XDG_CONFIG_HOME/cosmic-pim/accounts.toml`.
     /// `COSMIC_PIM_CALENDAR_DIR`, `COSMIC_PIM_CONTACTS_DIR` and
     /// `COSMIC_PIM_CONFIG_DIR` move them, as they do for the apps.
+    /// `SYZYGY_SYNC_INTERVAL` sets the minutes between sync passes, and
+    /// `COSMIC_PIM_NO_KEYRING` keeps secrets out of the keyring, as it does
+    /// for the apps.
     #[must_use]
     pub fn from_environment() -> Self {
         Self {
@@ -100,7 +103,7 @@ impl Options {
             providers: cosmic_pim_accounts::provider::default_provider_dir(),
             keyring: true,
             timezone_check: Duration::from_secs(60),
-            sync_interval: Duration::from_mins(5),
+            sync_interval: sync_interval(),
             sync_after_write: Duration::from_secs(10),
             follow_system: true,
             state: dirs::state_dir()
@@ -108,6 +111,24 @@ impl Options {
                 .join("syzygy"),
             bridge_check: Duration::from_mins(1),
         }
+    }
+}
+
+/// How often to sync: `SYZYGY_SYNC_INTERVAL` minutes, or five.
+fn sync_interval() -> Duration {
+    const DEFAULT: Duration = Duration::from_mins(5);
+    match std::env::var("SYZYGY_SYNC_INTERVAL") {
+        Err(_) => DEFAULT,
+        Ok(text) => match text.trim().parse::<u64>() {
+            Ok(minutes) if minutes > 0 => Duration::from_mins(minutes),
+            _ => {
+                tracing::warn!(
+                    text,
+                    "SYZYGY_SYNC_INTERVAL is not a number of minutes; syncing every five"
+                );
+                DEFAULT
+            }
+        },
     }
 }
 

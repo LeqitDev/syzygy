@@ -1,0 +1,18 @@
+// A pop-launcher plugin for the COSMIC launcher; @libexecdir@ is filled in
+// at install time. pop-launcher hands the plugin the whole query, prefix
+// included, which is how the one binary behind all three tells them apart.
+(
+    name: "Agenda",
+    description: "Coming events, or events matching a search, from syzygy",
+    bin: (
+        path: "@libexecdir@/syzygy-launcher",
+    ),
+    icon: Some(Name("x-office-calendar")),
+    query: (
+        regex: Some("^agenda( |$)"),
+        help: Some("agenda "),
+        isolate: true,
+        persistent: false,
+        priority: Default,
+    ),
+)

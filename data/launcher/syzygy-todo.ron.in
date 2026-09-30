@@ -1,0 +1,18 @@
+// A pop-launcher plugin for the COSMIC launcher; @libexecdir@ is filled in
+// at install time. pop-launcher hands the plugin the whole query, prefix
+// included, which is how the one binary behind all three tells them apart.
+(
+    name: "Tasks",
+    description: "Open tasks from syzygy; choose one to mark it done",
+    bin: (
+        path: "@libexecdir@/syzygy-launcher",
+    ),
+    icon: Some(Name("task-due")),
+    query: (
+        regex: Some("^todo( |$)"),
+        help: Some("todo "),
+        isolate: true,
+        persistent: false,
+        priority: Default,
+    ),
+)

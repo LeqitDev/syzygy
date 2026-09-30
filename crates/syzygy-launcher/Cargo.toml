@@ -1,0 +1,21 @@
+[package]
+name = "syzygy-launcher"
+description = "pop-launcher plugins for the COSMIC launcher: the agenda, open tasks and contacts syzygyd serves"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json = "1"
+# Marking a task done edits it through cosmic-pim's own patcher.
+syzygy-client = { workspace = true, features = ["model"] }
+cosmic-pim-core.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
