@@ -406,11 +406,68 @@ What changed from the plan:
   to Slate's daemon, so while the app runs alone a feed may be fetched twice. The
   fetches are conditional GETs, so this is harmless.
 
-### Phase 5: OAuth accounts
+### Phase 5: OAuth accounts, through COSMIC Accounts
 
-- [ ] `Accounts1.BeginSignIn(provider) → authorize_url`. The client opens the URL, and
-      the daemon runs cosmic-pim-auth's loopback listener and the token exchange.
-- [ ] A bridge to cosmic-utils/accounts for tokens
+- [x] **A bridge to COSMIC Accounts** (cosmic-utils/accounts, `dev.edfloreshz.Accounts`),
+      in `crates/syzygyd/src/bridge.rs`; the user's choice, 2026-09-30. COSMIC Accounts
+      is where the user signs in to Google or Microsoft once for the whole desktop. Its
+      release builds carry the OAuth client ids, so syzygy needs none of its own.
+  - **Linking.** An account there with calendar or contacts turned on, whose provider
+    cosmic-pim can sync over DAV, becomes a cosmic-pim account:
+    - its id is `cosmic-accounts-<id>`;
+    - its URL is the endpoint COSMIC Accounts publishes;
+    - it uses OAuth under cosmic-pim's provider of the same name.
+
+    It lives in `accounts.toml`, so Slate and Circle sync it too. Google qualifies
+    today; Microsoft does not (its calendars need Microsoft Graph).
+  - **Tokens.** `Credentials.GetAccessToken` is asked for an access token; COSMIC
+    Accounts shows its consent prompt the first time. The token is stored as the
+    account's grant, and replaced whenever it is ten minutes from expiring. cosmic-pim
+    never holds a refresh token, and never needs to renew one.
+  - **Who decides.** COSMIC Accounts decides what is linked:
+    - an account removed there, or with calendar and contacts turned off, goes here too,
+      with its collections;
+    - one disabled there is disabled here;
+    - `Accounts1` refuses to change or remove a linked account, and `List` names COSMIC
+      Accounts in `managed_by`;
+    - a round that could not read every account lets go of nothing.
+  - **When.** It follows COSMIC Accounts' presence on the bus, its `AccountAdded`,
+    `AccountRemoved` and `AccountToggled` signals, and looks again every minute.
+  - **Errors.** A refused token shows as the account's error in `Sync1.Status`, and the
+    account is linked as soon as a token is granted.
+- [x] **Gate:** `crates/syzygyd/tests/bridge.rs`, with a stand-in for COSMIC Accounts on
+      the bus and a recording HTTP server for the provider:
+  - [x] a Google account is linked with the right provider, URL, user and
+        `managed_by`, and its first pass reaches the published endpoint with
+        `Authorization: Bearer` and the token COSMIC Accounts handed over;
+  - [x] a token near expiry is replaced, the next pass carries the new one, and a fresh
+        token is not asked for again;
+  - [x] a refused token links nothing and says why, and granting it later links the
+        account;
+  - [x] an account removed in COSMIC Accounts is removed here;
+  - [x] a linked account cannot be removed, disabled or given a password here;
+  - [x] Microsoft and mail-only accounts are left alone, and no token is asked for them.
+
+What changed from the plan:
+
+- **No sign-in flow in syzygy.** `BeginSignIn` would have had syzygy run
+  cosmic-pim-auth's loopback flow with a client id someone must supply. Signing in is
+  COSMIC Accounts' job, and it already has the ids and the UI.
+- **The bridge is tested against stand-ins, not Google.** A token cannot carry a real
+  sync against Radicale, which refuses anonymous principal lookups. The tests check the
+  bridge's contract instead: what gets linked, and which token reaches the endpoint.
+  Syncing itself is Phase 3's gate.
+
+Known issues, for when it meets real Google:
+
+- **Contacts will likely be refused.** COSMIC Accounts asks Google for
+  `…/auth/contacts`, the People API scope. Google's CardDAV wants `…/auth/carddav`, which
+  cosmic-pim's own Google manifest asks for. Until COSMIC Accounts adds that scope,
+  expect contacts to show as unavailable (`contacts_error`), with calendars syncing.
+  Asking them upstream is a Phase 7 item.
+- **Consent can be asked again after an update.** COSMIC Accounts remembers consent by
+  the caller's executable path. On NixOS that is a store path, which changes with every
+  update of syzygy.
 
 ### Phase 6: consumers and packaging
 
@@ -421,5 +478,8 @@ What changed from the plan:
 - [ ] Propose a suite-wide sync-owner bus name to cosmic-pim, so that Slate, Circle and
       syzygyd all defer to whichever one holds it. Today only Slate's daemon has such a
       name, and it is Slate's own. The user posts it; syzygy drafts it.
+- [ ] Ask COSMIC Accounts (cosmic-utils/accounts) to add Google's
+      `https://www.googleapis.com/auth/carddav` scope, so linked Google accounts'
+      contacts sync over CardDAV. The user posts it; syzygy drafts it.
 - [ ] A Flatpak sample app with nothing but `--talk-name=io.github.leqitdev.Syzygy`
 - [ ] An agenda in the COSMIC time applet

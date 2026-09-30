@@ -9,6 +9,7 @@
 // Each test binary uses its own part of this.
 #![allow(dead_code)]
 
+pub mod cosmic_accounts;
 pub mod fixtures;
 pub mod notifications;
 pub mod servers;
