@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Markus Hamacher
 
 //! The four interfaces on the bus. Each call becomes a job for the store
-//! worker; see `syzygy_proto` for what each promises.
+//! worker; see `syzygy_proto` for what each promises. A write announces the
+//! changes it made before it answers.
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use syzygy_proto::{
     Collection, CollectionKind, ContactSummary, Error, Item, ItemRef, Occurrence, TodoSummary,
 };
@@ -12,6 +13,7 @@ use zbus::object_server::SignalEmitter;
 
 use crate::wire;
 use crate::worker::Handle;
+use crate::write::SeriesEdit;
 
 /// The widest range `Occurrences` answers, in days. Recurrence expansion is
 /// capped per rule, not per query, so a caller asking for a century would
@@ -27,6 +29,37 @@ pub struct Collections {
 impl Collections {
     async fn list(&self) -> Result<Vec<Collection>, Error> {
         self.worker.run(|state| state.collections()).await
+    }
+
+    async fn create(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        kind: CollectionKind,
+        name: String,
+        color: String,
+    ) -> Result<String, Error> {
+        let (id, changes) = self
+            .worker
+            .run(move |state| state.create_collection(kind, &name, &color))
+            .await??;
+        crate::announce(&emitter, &changes).await;
+        Ok(id)
+    }
+
+    async fn update(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        kind: CollectionKind,
+        id: String,
+        name: String,
+        color: String,
+    ) -> Result<(), Error> {
+        let changes = self
+            .worker
+            .run(move |state| state.update_collection(kind, &id, &name, &color))
+            .await??;
+        crate::announce(&emitter, &changes).await;
+        Ok(())
     }
 
     /// A collection appeared, went, or changed its name, color or
@@ -80,6 +113,128 @@ impl Calendar {
         get(&self.worker, CollectionKind::Calendar, calendar, uid).await
     }
 
+    async fn put(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        text: String,
+        if_revision: String,
+    ) -> Result<String, Error> {
+        put(
+            &self.worker,
+            &emitter,
+            CollectionKind::Calendar,
+            calendar,
+            uid,
+            text,
+            if_revision,
+        )
+        .await
+    }
+
+    async fn remove(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        if_revision: String,
+    ) -> Result<(), Error> {
+        remove(
+            &self.worker,
+            &emitter,
+            CollectionKind::Calendar,
+            calendar,
+            uid,
+            if_revision,
+        )
+        .await
+    }
+
+    async fn exclude_occurrence(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        recurrence_id: &str,
+        if_revision: String,
+    ) -> Result<String, Error> {
+        let edit = SeriesEdit::Exclude;
+        let edited = series(
+            &self.worker,
+            &emitter,
+            edit,
+            calendar,
+            uid,
+            recurrence_id,
+            if_revision,
+        );
+        Ok(edited.await?.1)
+    }
+
+    async fn truncate_series(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        recurrence_id: &str,
+        if_revision: String,
+    ) -> Result<String, Error> {
+        let edit = SeriesEdit::Truncate;
+        let edited = series(
+            &self.worker,
+            &emitter,
+            edit,
+            calendar,
+            uid,
+            recurrence_id,
+            if_revision,
+        );
+        Ok(edited.await?.1)
+    }
+
+    async fn split_series(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        recurrence_id: &str,
+        if_revision: String,
+    ) -> Result<(String, String), Error> {
+        let edit = SeriesEdit::Split;
+        series(
+            &self.worker,
+            &emitter,
+            edit,
+            calendar,
+            uid,
+            recurrence_id,
+            if_revision,
+        )
+        .await
+    }
+
+    async fn delete_override(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        recurrence_id: &str,
+        if_revision: String,
+    ) -> Result<String, Error> {
+        let edit = SeriesEdit::DeleteOverride;
+        let edited = series(
+            &self.worker,
+            &emitter,
+            edit,
+            calendar,
+            uid,
+            recurrence_id,
+            if_revision,
+        );
+        Ok(edited.await?.1)
+    }
+
     #[zbus(property)]
     fn timezone(&self) -> String {
         self.timezone.clone()
@@ -101,6 +256,44 @@ impl Tasks {
 
     async fn get(&self, calendar: String, uid: String) -> Result<Item, Error> {
         get(&self.worker, CollectionKind::Calendar, calendar, uid).await
+    }
+
+    async fn put(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        text: String,
+        if_revision: String,
+    ) -> Result<String, Error> {
+        put(
+            &self.worker,
+            &emitter,
+            CollectionKind::Calendar,
+            calendar,
+            uid,
+            text,
+            if_revision,
+        )
+        .await
+    }
+
+    async fn remove(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        calendar: String,
+        uid: String,
+        if_revision: String,
+    ) -> Result<(), Error> {
+        remove(
+            &self.worker,
+            &emitter,
+            CollectionKind::Calendar,
+            calendar,
+            uid,
+            if_revision,
+        )
+        .await
     }
 }
 
@@ -130,6 +323,44 @@ impl Contacts {
     async fn get(&self, book: String, uid: String) -> Result<Item, Error> {
         get(&self.worker, CollectionKind::AddressBook, book, uid).await
     }
+
+    async fn put(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        book: String,
+        uid: String,
+        text: String,
+        if_revision: String,
+    ) -> Result<String, Error> {
+        put(
+            &self.worker,
+            &emitter,
+            CollectionKind::AddressBook,
+            book,
+            uid,
+            text,
+            if_revision,
+        )
+        .await
+    }
+
+    async fn remove(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        book: String,
+        uid: String,
+        if_revision: String,
+    ) -> Result<(), Error> {
+        remove(
+            &self.worker,
+            &emitter,
+            CollectionKind::AddressBook,
+            book,
+            uid,
+            if_revision,
+        )
+        .await
+    }
 }
 
 async fn get(
@@ -141,6 +372,62 @@ async fn get(
     worker
         .run(move |state| state.get(kind, &collection, &uid))
         .await?
+}
+
+async fn put(
+    worker: &Handle,
+    emitter: &SignalEmitter<'_>,
+    kind: CollectionKind,
+    collection: String,
+    uid: String,
+    text: String,
+    if_revision: String,
+) -> Result<String, Error> {
+    let (revision, changes) = worker
+        .run(move |state| state.put(kind, &collection, &uid, &text, &if_revision))
+        .await??;
+    crate::announce(emitter, &changes).await;
+    Ok(revision)
+}
+
+async fn remove(
+    worker: &Handle,
+    emitter: &SignalEmitter<'_>,
+    kind: CollectionKind,
+    collection: String,
+    uid: String,
+    if_revision: String,
+) -> Result<(), Error> {
+    let changes = worker
+        .run(move |state| state.remove(kind, &collection, &uid, &if_revision))
+        .await??;
+    crate::announce(emitter, &changes).await;
+    Ok(())
+}
+
+/// A series edit, answering with the new series' UID (or empty) and the
+/// edited file's revision (or empty).
+async fn series(
+    worker: &Handle,
+    emitter: &SignalEmitter<'_>,
+    edit: SeriesEdit,
+    calendar: String,
+    uid: String,
+    recurrence_id: &str,
+    if_revision: String,
+) -> Result<(String, String), Error> {
+    let instance = DateTime::parse_from_rfc3339(recurrence_id)
+        .map(|moment| moment.with_timezone(&Utc))
+        .map_err(|_| {
+            Error::InvalidArgument(format!(
+                "“{recurrence_id}” is not a recurrence id as Occurrences gives them"
+            ))
+        })?;
+    let outcome = worker
+        .run(move |state| state.edit_series(edit, &calendar, &uid, instance, &if_revision))
+        .await??;
+    crate::announce(emitter, &outcome.changes).await;
+    Ok((outcome.successor.unwrap_or_default(), outcome.revision))
 }
 
 fn date_argument(text: &str) -> Result<NaiveDate, Error> {

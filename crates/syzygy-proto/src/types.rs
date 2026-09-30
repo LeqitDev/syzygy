@@ -84,6 +84,8 @@ pub struct Occurrence {
     pub summary: String,
     /// The location, or empty.
     pub location: String,
+    /// The revision of the file holding the event, for writes that follow.
+    pub revision: String,
 }
 
 /// A task's status, as RFC 5545 names it.
@@ -126,6 +128,8 @@ pub struct TodoSummary {
     pub parent: String,
     /// Categories, sorted, each once.
     pub categories: Vec<String>,
+    /// The revision of the file holding the task, for writes that follow.
+    pub revision: String,
 }
 
 /// A contact, as a list shows it.
@@ -146,6 +150,8 @@ pub struct ContactSummary {
     pub phones: Vec<String>,
     /// Whether the card is a group rather than a person.
     pub is_group: bool,
+    /// The revision of the file holding the card, for writes that follow.
+    pub revision: String,
 }
 
 /// An item's stored form.

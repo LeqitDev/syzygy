@@ -10,7 +10,7 @@
 //! and async code hands it closures to run.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use cosmic_pim_core::Store;
@@ -89,9 +89,9 @@ pub async fn spawn(options: &Options) -> Result<(Handle, oneshot::Receiver<()>),
 
 /// What the worker owns.
 pub struct State {
-    options: Options,
-    store: Store,
-    catalog: Catalog,
+    pub(crate) options: Options,
+    pub(crate) store: Store,
+    pub(crate) catalog: Catalog,
 }
 
 impl State {
@@ -143,7 +143,17 @@ impl State {
             .map_err(|error| Error::Failed(error.to_string()))?;
         Ok(occurrences
             .iter()
-            .map(|occurrence| wire::occurrence(occurrence, local))
+            .map(|occurrence| {
+                let revision = self
+                    .catalog
+                    .revision_of(
+                        CollectionKind::Calendar,
+                        &occurrence.calendar_id,
+                        &occurrence.uid,
+                    )
+                    .unwrap_or_default();
+                wire::occurrence(occurrence, local, revision)
+            })
             .collect())
     }
 
@@ -152,8 +162,11 @@ impl State {
         self.check_collections(CollectionKind::Calendar, calendars)?;
         let local = self.store.local_timezone();
         let mut todos: Vec<_> = self.catalog.todos(calendars).collect();
-        todos.sort_by_key(|todo| todo.sort_key(local));
-        Ok(todos.into_iter().map(wire::todo).collect())
+        todos.sort_by_key(|(todo, _)| todo.sort_key(local));
+        Ok(todos
+            .into_iter()
+            .map(|(todo, revision)| wire::todo(todo, revision))
+            .collect())
     }
 
     /// Contacts and groups in the books named, or in all; only contacts
@@ -164,15 +177,18 @@ impl State {
         needle: Option<&str>,
     ) -> Result<Vec<ContactSummary>, Error> {
         self.check_collections(CollectionKind::AddressBook, books)?;
-        let mut contacts: Vec<&Contact> = self
+        let mut contacts: Vec<(&Contact, &str)> = self
             .catalog
             .contacts(books)
-            .filter(|contact| {
+            .filter(|(contact, _)| {
                 needle.is_none_or(|needle| !contact.is_group && contact.matches(needle))
             })
             .collect();
-        contacts.sort_by_key(|contact| contact.sort_key());
-        Ok(contacts.into_iter().map(wire::contact).collect())
+        contacts.sort_by_key(|(contact, _)| contact.sort_key());
+        Ok(contacts
+            .into_iter()
+            .map(|(contact, revision)| wire::contact(contact, revision))
+            .collect())
     }
 
     /// The file holding an item, as it is on disk now.
@@ -183,7 +199,8 @@ impl State {
             .map_err(|lookup| match lookup {
                 Lookup::NoCollection => not_found_collection(kind, collection),
                 Lookup::NoItem => Error::NotFound(format!("no item {uid} in {collection}")),
-            })?;
+            })?
+            .path;
         let bytes = std::fs::read(&path).map_err(|error| match error.kind() {
             // Gone since the last rescan; the watcher will say so shortly.
             std::io::ErrorKind::NotFound => {
@@ -195,6 +212,14 @@ impl State {
         let text = String::from_utf8(bytes)
             .map_err(|_| Error::InvalidData(format!("{} is not UTF-8", path.display())))?;
         Ok(Item { text, revision })
+    }
+
+    /// The root of the collections of one kind.
+    pub fn root(&self, kind: CollectionKind) -> PathBuf {
+        match kind {
+            CollectionKind::Calendar => self.options.calendars.clone(),
+            CollectionKind::AddressBook => self.options.contacts.clone(),
+        }
     }
 
     /// The IANA name of the timezone local dates are read in.
@@ -249,7 +274,7 @@ fn open_store(calendars: &Path, index: &Path) -> Result<Store, Error> {
     })
 }
 
-fn not_found_collection(kind: CollectionKind, id: &str) -> Error {
+pub(crate) fn not_found_collection(kind: CollectionKind, id: &str) -> Error {
     let what = match kind {
         CollectionKind::Calendar => "calendar",
         CollectionKind::AddressBook => "address book",

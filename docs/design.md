@@ -255,7 +255,9 @@ What changed from the plan:
 
 ### Phase 6: consumers and packaging
 
-- [ ] A Flatpak sample app with nothing but `--talk-name=io.github.leqitdev.Syzygy`
-- [ ] An agenda in the COSMIC time applet
 - [ ] A pop-launcher plugin
 - [ ] NixOS module options
+
+### Phase 7: optional
+- [ ] A Flatpak sample app with nothing but `--talk-name=io.github.leqitdev.Syzygy`
+- [ ] An agenda in the COSMIC time applet

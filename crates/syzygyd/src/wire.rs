@@ -24,7 +24,7 @@ pub fn collection(kind: CollectionKind, meta: &CalendarMeta) -> Collection {
 }
 
 /// An occurrence, whose naive times are local to `local`.
-pub fn occurrence(occurrence: &model::Occurrence, local: Tz) -> Occurrence {
+pub fn occurrence(occurrence: &model::Occurrence, local: Tz, revision: &str) -> Occurrence {
     let (start, end) = if occurrence.all_day {
         (date(occurrence.start.date()), date(occurrence.end.date()))
     } else {
@@ -39,11 +39,12 @@ pub fn occurrence(occurrence: &model::Occurrence, local: Tz) -> Occurrence {
         end,
         summary: occurrence.summary.clone(),
         location: occurrence.location.clone().unwrap_or_default(),
+        revision: revision.to_owned(),
     }
 }
 
 /// A task.
-pub fn todo(todo: &Todo) -> TodoSummary {
+pub fn todo(todo: &Todo, revision: &str) -> TodoSummary {
     TodoSummary {
         calendar: todo.calendar_id.clone(),
         uid: todo.uid.clone(),
@@ -61,11 +62,12 @@ pub fn todo(todo: &Todo) -> TodoSummary {
         percent_complete: todo.percent_complete,
         parent: todo.related_to.clone().unwrap_or_default(),
         categories: todo.categories.clone(),
+        revision: revision.to_owned(),
     }
 }
 
 /// A contact.
-pub fn contact(contact: &Contact) -> ContactSummary {
+pub fn contact(contact: &Contact, revision: &str) -> ContactSummary {
     ContactSummary {
         book: contact.addressbook_id.clone(),
         uid: contact.uid.clone(),
@@ -74,6 +76,7 @@ pub fn contact(contact: &Contact) -> ContactSummary {
         emails: contact.emails.iter().map(|e| e.value.clone()).collect(),
         phones: contact.phones.iter().map(|p| p.value.clone()).collect(),
         is_group: contact.is_group,
+        revision: revision.to_owned(),
     }
 }
 

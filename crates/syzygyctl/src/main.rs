@@ -59,6 +59,42 @@ enum Command {
         /// The item's UID.
         uid: String,
     },
+    /// Write an item from stdin: a whole iCalendar document for a calendar,
+    /// vCard text for a book. Prints the new revision.
+    Put {
+        /// Where the item lives.
+        kind: Kind,
+        /// The calendar or address book.
+        collection: String,
+        /// The item's UID.
+        uid: String,
+        /// The revision the text was edited from; without it, the item is
+        /// created.
+        #[arg(long)]
+        if_revision: Option<String>,
+    },
+    /// Remove an item.
+    Rm {
+        /// Where the item lives.
+        kind: Kind,
+        /// The calendar or address book.
+        collection: String,
+        /// The item's UID.
+        uid: String,
+        /// The revision it is removed from, as `item` printed it.
+        #[arg(long)]
+        if_revision: String,
+    },
+    /// Create a local calendar or address book. Prints its id.
+    NewCollection {
+        /// What it holds.
+        kind: Kind,
+        /// Its name.
+        name: String,
+        /// Its color, #rrggbb.
+        #[arg(long)]
+        color: Option<String>,
+    },
     /// Print changes as syzygyd announces them, until interrupted.
     Watch,
 }
@@ -109,6 +145,59 @@ async fn run(command: Command) -> Result<(), Error> {
             };
             eprintln!("revision {}", item.revision);
             print!("{}", item.text);
+            Ok(())
+        }
+        Command::Put {
+            kind,
+            collection,
+            uid,
+            if_revision,
+        } => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .map_err(|error| Error::InvalidArgument(format!("cannot read stdin: {error}")))?;
+            let if_revision = if_revision.as_deref();
+            let revision = match kind {
+                Kind::Calendar => {
+                    client
+                        .put_calendar_item(&collection, &uid, &text, if_revision)
+                        .await?
+                }
+                Kind::Book => {
+                    client
+                        .put_contact_item(&collection, &uid, &text, if_revision)
+                        .await?
+                }
+            };
+            println!("{revision}");
+            Ok(())
+        }
+        Command::Rm {
+            kind,
+            collection,
+            uid,
+            if_revision,
+        } => match kind {
+            Kind::Calendar => {
+                client
+                    .remove_calendar_item(&collection, &uid, &if_revision)
+                    .await
+            }
+            Kind::Book => {
+                client
+                    .remove_contact_item(&collection, &uid, &if_revision)
+                    .await
+            }
+        },
+        Command::NewCollection { kind, name, color } => {
+            let kind = match kind {
+                Kind::Calendar => CollectionKind::Calendar,
+                Kind::Book => CollectionKind::AddressBook,
+            };
+            let id = client
+                .create_collection(kind, &name, color.as_deref())
+                .await?;
+            println!("{id}");
             Ok(())
         }
         Command::Watch => watch(&client).await,

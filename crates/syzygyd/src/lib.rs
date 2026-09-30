@@ -18,6 +18,7 @@ mod bus;
 mod catalog;
 mod wire;
 mod worker;
+mod write;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -191,18 +192,26 @@ async fn refresh(connection: &Connection, worker: &Handle) {
     let Ok(changes) = worker.run(worker::State::refresh).await else {
         return;
     };
+    match SignalEmitter::new(connection, OBJECT_PATH) {
+        Ok(emitter) => announce(&emitter, &changes).await,
+        Err(error) => tracing::warn!(%error, "cannot announce changes"),
+    }
+}
+
+/// Emits the signals for what a rescan or a write found. A signal that
+/// cannot be sent is logged: the change itself has happened either way.
+pub(crate) async fn announce(emitter: &SignalEmitter<'_>, changes: &Changes) {
     if changes.is_empty() {
         return;
     }
-    if let Err(error) = announce(connection, &changes).await {
+    if let Err(error) = emit(emitter, changes).await {
         tracing::warn!(%error, "cannot announce changes");
     }
 }
 
-async fn announce(connection: &Connection, changes: &Changes) -> zbus::Result<()> {
-    let emitter = SignalEmitter::new(connection, OBJECT_PATH)?;
+async fn emit(emitter: &SignalEmitter<'_>, changes: &Changes) -> zbus::Result<()> {
     if changes.collections {
-        Collections::changed(&emitter).await?;
+        Collections::changed(emitter).await?;
     }
     for items in &changes.items {
         tracing::debug!(
@@ -213,7 +222,7 @@ async fn announce(connection: &Connection, changes: &Changes) -> zbus::Result<()
             "items changed"
         );
         Collections::items_changed(
-            &emitter,
+            emitter,
             items.kind,
             &items.collection,
             &items.added,

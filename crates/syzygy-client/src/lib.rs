@@ -51,7 +51,7 @@ pub use syzygy_proto::{
 #[cfg(feature = "model")]
 mod model;
 #[cfg(feature = "model")]
-pub use model::ItemModel;
+pub use model::{ItemModel, new_contact, new_event, new_todo};
 
 /// A connection to `syzygyd`. Cheap to clone; clones share the connection.
 #[derive(Clone)]
@@ -143,6 +143,145 @@ impl Client {
     /// The file holding the contact `uid` in `book`.
     pub async fn contact_item(&self, book: &str, uid: &str) -> Result<Item, Error> {
         self.contacts.get(book, uid).await
+    }
+
+    /// Writes `text`, a whole iCalendar document, as the file holding the
+    /// event or task `uid`, and returns its new revision. With `if_revision`
+    /// `None` the item is created; otherwise the file must still be at that
+    /// revision, or the write is refused with [`Error::Conflict`].
+    pub async fn put_calendar_item(
+        &self,
+        calendar: &str,
+        uid: &str,
+        text: &str,
+        if_revision: Option<&str>,
+    ) -> Result<String, Error> {
+        let if_revision = if_revision.unwrap_or_default();
+        self.calendar.put(calendar, uid, text, if_revision).await
+    }
+
+    /// Removes the event or task `uid`, if its file is still at
+    /// `if_revision`.
+    pub async fn remove_calendar_item(
+        &self,
+        calendar: &str,
+        uid: &str,
+        if_revision: &str,
+    ) -> Result<(), Error> {
+        self.calendar.remove(calendar, uid, if_revision).await
+    }
+
+    /// Writes `text`, vCard text, as the file holding the contact `uid`, as
+    /// [`Self::put_calendar_item`] does for events.
+    pub async fn put_contact_item(
+        &self,
+        book: &str,
+        uid: &str,
+        text: &str,
+        if_revision: Option<&str>,
+    ) -> Result<String, Error> {
+        let if_revision = if_revision.unwrap_or_default();
+        self.contacts.put(book, uid, text, if_revision).await
+    }
+
+    /// Removes the contact `uid`, if its file is still at `if_revision`.
+    pub async fn remove_contact_item(
+        &self,
+        book: &str,
+        uid: &str,
+        if_revision: &str,
+    ) -> Result<(), Error> {
+        self.contacts.remove(book, uid, if_revision).await
+    }
+
+    /// Deletes one instance of a series, named by the
+    /// [`Occurrence::recurrence_id`] it had. Returns the file's new revision.
+    pub async fn exclude_occurrence(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: DateTime<Utc>,
+        if_revision: &str,
+    ) -> Result<String, Error> {
+        let instance = instance(recurrence_id);
+        self.calendar
+            .exclude_occurrence(calendar, uid, &instance, if_revision)
+            .await
+    }
+
+    /// Deletes an instance of a series and all that follow. Returns the
+    /// file's new revision, or `None` if that was the first instance and the
+    /// whole event is gone.
+    pub async fn truncate_series(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: DateTime<Utc>,
+        if_revision: &str,
+    ) -> Result<Option<String>, Error> {
+        let instance = instance(recurrence_id);
+        let revision = self
+            .calendar
+            .truncate_series(calendar, uid, &instance, if_revision)
+            .await?;
+        Ok(optional(revision))
+    }
+
+    /// Splits a series at an instance, for editing it and all that follow:
+    /// returns the UID of the new series that starts there, or `None` if the
+    /// instance was the first and the whole series is the one to edit.
+    pub async fn split_series(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: DateTime<Utc>,
+        if_revision: &str,
+    ) -> Result<Option<String>, Error> {
+        let instance = instance(recurrence_id);
+        let (successor, _) = self
+            .calendar
+            .split_series(calendar, uid, &instance, if_revision)
+            .await?;
+        Ok(optional(successor))
+    }
+
+    /// Undoes the override of one instance of a series. Returns the file's
+    /// new revision.
+    pub async fn delete_override(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: DateTime<Utc>,
+        if_revision: &str,
+    ) -> Result<String, Error> {
+        let instance = instance(recurrence_id);
+        self.calendar
+            .delete_override(calendar, uid, &instance, if_revision)
+            .await
+    }
+
+    /// Creates a local collection and returns its id. `color` is
+    /// `#rrggbb`; `None` takes the default.
+    pub async fn create_collection(
+        &self,
+        kind: CollectionKind,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<String, Error> {
+        let color = color.unwrap_or_default();
+        self.collections.create(kind, name, color).await
+    }
+
+    /// Renames a collection, and recolors it when `color` is given.
+    pub async fn update_collection(
+        &self,
+        kind: CollectionKind,
+        id: &str,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<(), Error> {
+        let color = color.unwrap_or_default();
+        self.collections.update(kind, id, name, color).await
     }
 
     /// Every change from now on, from `syzygyd` or anything else that
@@ -261,6 +400,8 @@ pub struct Occurrence {
     pub summary: String,
     /// Where.
     pub location: Option<String>,
+    /// The revision of the file holding the event, for writes that follow.
+    pub revision: String,
 }
 
 impl TryFrom<syzygy_proto::Occurrence> for Occurrence {
@@ -272,6 +413,7 @@ impl TryFrom<syzygy_proto::Occurrence> for Occurrence {
             start: When::parse(&wire.start)?,
             end: When::parse(&wire.end)?,
             location: optional(wire.location),
+            revision: wire.revision,
             calendar: wire.calendar,
             uid: wire.uid,
             summary: wire.summary,
@@ -304,6 +446,8 @@ pub struct Todo {
     pub parent: Option<String>,
     /// Categories, sorted, each once.
     pub categories: Vec<String>,
+    /// The revision of the file holding the task, for writes that follow.
+    pub revision: String,
 }
 
 impl TryFrom<syzygy_proto::TodoSummary> for Todo {
@@ -322,6 +466,7 @@ impl TryFrom<syzygy_proto::TodoSummary> for Todo {
             status: wire.status,
             percent_complete: wire.percent_complete,
             categories: wire.categories,
+            revision: wire.revision,
         })
     }
 }
@@ -337,6 +482,11 @@ fn utc_optional(text: &str) -> Result<Option<DateTime<Utc>>, Error> {
     DateTime::parse_from_rfc3339(text)
         .map(|moment| Some(moment.with_timezone(&Utc)))
         .map_err(|_| invalid(text))
+}
+
+/// A recurrence id as the bus writes it.
+fn instance(recurrence_id: DateTime<Utc>) -> String {
+    recurrence_id.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn invalid(text: &str) -> Error {

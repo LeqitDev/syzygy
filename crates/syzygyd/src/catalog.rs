@@ -53,6 +53,12 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         !self.collections && self.items.is_empty()
     }
+
+    /// Adds what a later rescan found.
+    pub fn extend(&mut self, later: Changes) {
+        self.collections |= later.collections;
+        self.items.extend(later.items);
+    }
 }
 
 /// Where a lookup ended.
@@ -115,33 +121,49 @@ impl Catalog {
         self.map(kind).contains_key(id)
     }
 
-    /// Every task in the calendars named, or in all when none are.
-    pub fn todos<'a>(&'a self, calendars: &'a [String]) -> impl Iterator<Item = &'a Todo> {
-        self.selected(CollectionKind::Calendar, calendars)
-            .flat_map(|c| c.files.values())
-            .flat_map(|f| &f.todos)
+    /// A collection's metadata as of the last rescan.
+    pub fn meta(&self, kind: CollectionKind, id: &str) -> Option<&CalendarMeta> {
+        self.map(kind).get(id).map(|c| &c.meta)
     }
 
-    /// Every contact and group in the books named, or in all when none are.
-    pub fn contacts<'a>(&'a self, books: &'a [String]) -> impl Iterator<Item = &'a Contact> {
+    /// Every task in the calendars named, or in all when none are, with the
+    /// revision of its file.
+    pub fn todos<'a>(
+        &'a self,
+        calendars: &'a [String],
+    ) -> impl Iterator<Item = (&'a Todo, &'a str)> {
+        self.selected(CollectionKind::Calendar, calendars)
+            .flat_map(|c| c.files.values())
+            .flat_map(|f| f.todos.iter().map(|todo| (todo, f.revision.as_str())))
+    }
+
+    /// Every contact and group in the books named, or in all when none are,
+    /// with the revision of its file.
+    pub fn contacts<'a>(
+        &'a self,
+        books: &'a [String],
+    ) -> impl Iterator<Item = (&'a Contact, &'a str)> {
         self.selected(CollectionKind::AddressBook, books)
             .flat_map(|c| c.files.values())
-            .flat_map(|f| &f.contacts)
+            .flat_map(|f| f.contacts.iter().map(|card| (card, f.revision.as_str())))
     }
 
     /// The file that holds item `uid` in collection `id`.
-    pub fn locate(&self, kind: CollectionKind, id: &str, uid: &str) -> Result<PathBuf, Lookup> {
+    pub fn locate(&self, kind: CollectionKind, id: &str, uid: &str) -> Result<Located, Lookup> {
         let collection = self.map(kind).get(id).ok_or(Lookup::NoCollection)?;
-        // Sorted, so that a UID two files claim resolves the same way every
-        // time; cosmic-pim writes one file per UID, so it takes an editor or a
-        // careless import to get there.
-        let mut names: Vec<&String> = collection.files.keys().collect();
-        names.sort();
-        names
-            .into_iter()
-            .find(|name| collection.files[*name].items().any(|item| item.uid == uid))
-            .map(|name| collection.meta.path.join(name))
-            .ok_or(Lookup::NoItem)
+        let name = collection.by_uid.get(uid).ok_or(Lookup::NoItem)?;
+        Ok(Located {
+            path: collection.meta.path.join(name),
+            file_name: name.clone(),
+            revision: collection.files[name].revision.clone(),
+        })
+    }
+
+    /// The revision of the file holding item `uid` in collection `id`.
+    pub fn revision_of(&self, kind: CollectionKind, id: &str, uid: &str) -> Option<&str> {
+        let collection = self.map(kind).get(id)?;
+        let name = collection.by_uid.get(uid)?;
+        Some(collection.files[name].revision.as_str())
     }
 
     fn map(&self, kind: CollectionKind) -> &BTreeMap<String, Collection> {
@@ -170,10 +192,25 @@ pub fn revision(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex()[..16].to_owned()
 }
 
+/// Where an item lives.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Located {
+    /// The file.
+    pub path: PathBuf,
+    /// Its name within the collection.
+    pub file_name: String,
+    /// Its revision as of the last rescan.
+    pub revision: String,
+}
+
 /// One collection and its files, by file name.
 struct Collection {
     meta: CalendarMeta,
     files: HashMap<String, File>,
+    /// Which file each UID lives in. A UID two files claim resolves to the
+    /// first by name, the same way every time; cosmic-pim writes one file
+    /// per UID, so it takes an editor or a careless import to get there.
+    by_uid: HashMap<String, String>,
 }
 
 /// One `.ics` or `.vcf` file and the items in it.
@@ -266,6 +303,7 @@ impl Collection {
             Err(error) => {
                 tracing::warn!(path = %self.meta.path.display(), %error, "cannot read collection");
                 self.files.clear();
+                self.by_uid.clear();
                 return;
             }
         };
@@ -335,6 +373,18 @@ impl Collection {
             present.insert(name);
         }
         self.files.retain(|name, _| present.contains(name));
+        self.index_uids();
+    }
+
+    fn index_uids(&mut self) {
+        let mut names: Vec<&String> = self.files.keys().collect();
+        names.sort();
+        self.by_uid.clear();
+        for name in names {
+            for item in self.files[name].items() {
+                self.by_uid.entry(item.uid).or_insert_with(|| name.clone());
+            }
+        }
     }
 }
 
@@ -357,6 +407,7 @@ fn rescan_kind(
             Collection {
                 meta: meta.clone(),
                 files: HashMap::new(),
+                by_uid: HashMap::new(),
             }
         });
         let old = &collection.meta;
@@ -465,15 +516,21 @@ mod tests {
 
         assert!(catalog.contains(CollectionKind::Calendar, "personal"));
         assert!(catalog.contains(CollectionKind::AddressBook, "personal"));
-        let todos: Vec<&str> = catalog.todos(&[]).map(|t| t.uid.as_str()).collect();
+        let todos: Vec<&str> = catalog.todos(&[]).map(|(t, _)| t.uid.as_str()).collect();
         assert_eq!(todos, ["todo-1"]);
-        let cards: Vec<&Contact> = catalog.contacts(&[]).collect();
+        let cards: Vec<&Contact> = catalog.contacts(&[]).map(|(card, _)| card).collect();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].label(), "Ada Lovelace");
         assert!(cards[0].raw.is_empty());
+        let event = catalog
+            .locate(CollectionKind::Calendar, "personal", "ev-1")
+            .unwrap();
+        assert_eq!(event.path, roots.calendars.join("personal/ev-1.ics"));
+        assert_eq!(event.file_name, "ev-1.ics");
+        assert_eq!(event.revision, revision(EVENT.as_bytes()));
         assert_eq!(
-            catalog.locate(CollectionKind::Calendar, "personal", "ev-1"),
-            Ok(roots.calendars.join("personal/ev-1.ics"))
+            catalog.revision_of(CollectionKind::Calendar, "personal", "ev-1"),
+            Some(event.revision.as_str())
         );
         assert_eq!(
             catalog.locate(CollectionKind::Calendar, "personal", "card-1"),

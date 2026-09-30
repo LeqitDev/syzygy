@@ -4,6 +4,18 @@
 //! zbus proxies for the four interfaces. Method calls answer with
 //! [`Error`](crate::Error), whose variants are the error names `syzygyd`
 //! sends.
+//!
+//! # Writes
+//!
+//! Every write names the revision of the file it was made against, as `Get`
+//! or a listing handed it out, and is refused with `Conflict` if the file has
+//! moved on since. `Put` with an empty revision creates an item, and is
+//! refused with `Conflict` if the UID is already there.
+//!
+//! A write to a collection bound to an account is queued for upload in the
+//! same step, under the lock cosmic-pim's sync takes, so a sync running at the
+//! same moment can neither lose it nor push a half-made change. Each write is
+//! announced by `ItemsChanged` like any other change, once.
 
 // The macro generates the proxy structs and signal types; their docs are the
 // traits'.
@@ -23,6 +35,14 @@ pub trait Collections1 {
     /// Every calendar and address book, calendars first, each kind sorted
     /// by name.
     fn list(&self) -> Result<Vec<Collection>, Error>;
+
+    /// Creates a local collection named `name`, colored `color` (`#rrggbb`,
+    /// or empty for the default), and returns its id, derived from the name.
+    fn create(&self, kind: CollectionKind, name: &str, color: &str) -> Result<String, Error>;
+
+    /// Renames and recolors a collection. An empty `color` keeps the one it
+    /// has.
+    fn update(&self, kind: CollectionKind, id: &str, name: &str, color: &str) -> Result<(), Error>;
 
     /// A collection appeared, disappeared, or changed its name, color or
     /// writability; `List` again.
@@ -66,6 +86,68 @@ pub trait Calendar1 {
     /// The file holding the event or task `uid` in `calendar`.
     fn get(&self, calendar: &str, uid: &str) -> Result<Item, Error>;
 
+    /// Replaces the file holding the event or task `uid` with `text`, an
+    /// iCalendar document, and returns its new revision; with an empty
+    /// `if_revision`, creates it. `text` must hold `uid`, and no other UID
+    /// but those already sharing its file.
+    fn put(
+        &self,
+        calendar: &str,
+        uid: &str,
+        text: &str,
+        if_revision: &str,
+    ) -> Result<String, Error>;
+
+    /// Removes the event or task `uid`, and its file with it unless other
+    /// items share the file.
+    fn remove(&self, calendar: &str, uid: &str, if_revision: &str) -> Result<(), Error>;
+
+    /// Deletes one instance of the series `uid`, named by its
+    /// `recurrence_id` as `Occurrences` gave it, along with any override of
+    /// it. Returns the file's new revision.
+    fn exclude_occurrence(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: &str,
+        if_revision: &str,
+    ) -> Result<String, Error>;
+
+    /// Ends the series `uid` before the instance `recurrence_id`: "delete
+    /// this and all following". Returns the file's new revision, or an empty
+    /// string if the cut was at the first instance and the whole event went.
+    fn truncate_series(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: &str,
+        if_revision: &str,
+    ) -> Result<String, Error>;
+
+    /// Splits the series `uid` at the instance `recurrence_id`, for editing
+    /// "this and all following": the series ends before it, and a new series
+    /// with a new UID carries on from it, overrides and all. Returns the new
+    /// series' UID and the old file's new revision; the UID is empty if the
+    /// cut was at the first instance, when the whole series is the one to
+    /// edit.
+    fn split_series(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: &str,
+        if_revision: &str,
+    ) -> Result<(String, String), Error>;
+
+    /// Removes the override of the instance `recurrence_id`, so the series'
+    /// own instance shows again. Returns the file's new revision.
+    fn delete_override(
+        &self,
+        calendar: &str,
+        uid: &str,
+        recurrence_id: &str,
+        if_revision: &str,
+    ) -> Result<String, Error>;
+
     /// The IANA name of the timezone local dates and times are read in, such
     /// as `Europe/Berlin`. When it changes, occurrences are worth fetching
     /// again.
@@ -87,6 +169,18 @@ pub trait Tasks1 {
     /// The file holding the task `uid` in `calendar`; the same as
     /// `Calendar1.Get`.
     fn get(&self, calendar: &str, uid: &str) -> Result<Item, Error>;
+
+    /// The same as `Calendar1.Put`.
+    fn put(
+        &self,
+        calendar: &str,
+        uid: &str,
+        text: &str,
+        if_revision: &str,
+    ) -> Result<String, Error>;
+
+    /// The same as `Calendar1.Remove`.
+    fn remove(&self, calendar: &str, uid: &str, if_revision: &str) -> Result<(), Error>;
 }
 
 /// Contacts.
@@ -107,4 +201,14 @@ pub trait Contacts1 {
 
     /// The file holding the contact `uid` in `book`.
     fn get(&self, book: &str, uid: &str) -> Result<Item, Error>;
+
+    /// Replaces the file holding the contact `uid` with `text`, vCard text,
+    /// and returns its new revision; with an empty `if_revision`, creates it.
+    /// `text` must hold `uid`, and no other UID but those already sharing its
+    /// file.
+    fn put(&self, book: &str, uid: &str, text: &str, if_revision: &str) -> Result<String, Error>;
+
+    /// Removes the contact `uid`, and its file with it unless other cards
+    /// share the file.
+    fn remove(&self, book: &str, uid: &str, if_revision: &str) -> Result<(), Error>;
 }
