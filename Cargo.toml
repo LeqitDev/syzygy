@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/syzygy-client",
+    "crates/syzygy-format",
     "crates/syzygy-launcher",
     "crates/syzygy-proto",
     "crates/syzygyctl",
@@ -19,6 +20,7 @@ rust-version = "1.98.1"
 
 [workspace.dependencies]
 syzygy-client = { path = "crates/syzygy-client", version = "0.1.0" }
+syzygy-format = { path = "crates/syzygy-format", version = "0.1.0" }
 syzygy-proto = { path = "crates/syzygy-proto", version = "0.1.0" }
 
 # Declared as the crates.io releases, so syzygy-client stays publishable; the

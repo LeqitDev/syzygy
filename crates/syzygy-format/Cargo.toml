@@ -1,0 +1,18 @@
+[package]
+name = "syzygy-format"
+description = "The vCard and iCalendar properties syzygy reads and writes beyond cosmic-pim's model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MPL-2.0"
+
+[dependencies]
+chrono.workspace = true
+# Its line patcher writes, and its locators find the card or event to patch.
+cosmic-pim-core.workspace = true
+
+[dev-dependencies]
+chrono-tz.workspace = true
+
+[lints]
+workspace = true
