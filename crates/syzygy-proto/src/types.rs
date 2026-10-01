@@ -158,6 +158,36 @@ pub struct ContactSummary {
     pub revision: String,
 }
 
+/// What a date in an address book marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[zvariant(signature = "s")]
+#[serde(rename_all = "kebab-case")]
+pub enum DateKind {
+    /// `"birthday"`: vCard `BDAY`.
+    Birthday,
+    /// `"anniversary"`: vCard `ANNIVERSARY`, or the spellings other apps use.
+    Anniversary,
+}
+
+/// A contact's birthday or anniversary, on the day it falls in a range.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ContactDate {
+    /// The address book the contact lives in.
+    pub book: String,
+    /// The contact's UID.
+    pub uid: String,
+    /// The name to show, as [`ContactSummary`] gives it.
+    pub display_name: String,
+    /// Which date it is.
+    pub kind: DateKind,
+    /// The day it falls on, `2026-10-01`. One on 29 February falls on
+    /// 28 February in a common year.
+    pub date: String,
+    /// How many years it marks: the age turned, or the years since the
+    /// wedding. -1 when the card gives no year.
+    pub years: i32,
+}
+
 /// An item's stored form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Item {

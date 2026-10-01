@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use chrono::{Duration, Local, NaiveDate};
 use clap::{Parser, Subcommand, ValueEnum};
 use futures_util::StreamExt;
-use syzygy_client::{AccountStatus, Change, Client, CollectionKind, Error, ItemRef, When};
+use syzygy_client::{
+    AccountStatus, Change, Client, CollectionKind, DateKind, Error, ItemRef, When,
+};
 
 #[derive(Parser)]
 #[command(version, about = "Look at and watch what syzygyd serves")]
@@ -42,9 +44,21 @@ enum Command {
     },
     /// List contacts, or those matching a search.
     Contacts {
-        /// Only contacts whose name, email, phone number, organisation or
-        /// category contains this.
+        /// Only contacts whose name, email, phone number, organisation,
+        /// category, or social or chat username or address contains this.
         search: Option<String>,
+        /// Only these address books.
+        #[arg(short, long = "book")]
+        books: Vec<String>,
+    },
+    /// List birthdays and anniversaries, by default for the next 30 days.
+    Dates {
+        /// The first day, YYYY-MM-DD.
+        #[arg(long)]
+        from: Option<NaiveDate>,
+        /// The day after the last, YYYY-MM-DD.
+        #[arg(long)]
+        to: Option<NaiveDate>,
         /// Only these address books.
         #[arg(short, long = "book")]
         books: Vec<String>,
@@ -232,6 +246,11 @@ async fn run(command: Command) -> Result<(), Error> {
         Command::Todos { calendars } => todos(&client, &names(&calendars)).await,
         Command::Contacts { search, books } => {
             contacts(&client, search.as_deref(), &names(&books)).await
+        }
+        Command::Dates { from, to, books } => {
+            let from = from.unwrap_or_else(|| Local::now().date_naive());
+            let to = to.unwrap_or(from + Duration::days(30));
+            dates(&client, from, to, &names(&books)).await
         }
         Command::Item {
             kind,
@@ -502,6 +521,29 @@ async fn contacts(client: &Client, search: Option<&str>, books: &[&str]) -> Resu
             contact.uid,
             contact.display_name,
             contact.emails.join(", ")
+        );
+    }
+    Ok(())
+}
+
+async fn dates(
+    client: &Client,
+    from: NaiveDate,
+    to: NaiveDate,
+    books: &[&str],
+) -> Result<(), Error> {
+    for date in client.dates(from, to, books).await? {
+        let kind = match date.kind {
+            DateKind::Birthday => "birthday",
+            DateKind::Anniversary => "anniversary",
+        };
+        let years = date
+            .years
+            .map(|years| years.to_string())
+            .unwrap_or_default();
+        println!(
+            "{}\t{kind}\t{years}\t{}\t{}\t{}",
+            date.date, date.book, date.uid, date.display_name
         );
     }
     Ok(())

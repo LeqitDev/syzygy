@@ -153,6 +153,12 @@
       <arg name="books" type="as" direction="in"/>
       <arg type="a(ssssasasbs)" direction="out"/>
     </method>
+    <method name="Dates">
+      <arg name="from" type="s" direction="in"/>
+      <arg name="to" type="s" direction="in"/>
+      <arg name="books" type="as" direction="in"/>
+      <arg type="a(sssssi)" direction="out"/>
+    </method>
     <method name="Get">
       <arg name="book" type="s" direction="in"/>
       <arg name="uid" type="s" direction="in"/>

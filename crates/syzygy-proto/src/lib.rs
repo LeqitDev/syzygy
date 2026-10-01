@@ -17,8 +17,8 @@
 //! - `Calendar1` answers date-range queries with expanded occurrences, and
 //!   hands out events and tasks as their stored iCalendar text.
 //! - `Tasks1` lists tasks.
-//! - `Contacts1` lists and searches contacts and hands them out as their
-//!   stored vCard text.
+//! - `Contacts1` lists and searches contacts, lists their birthdays and
+//!   anniversaries, and hands them out as their stored vCard text.
 //! - `Accounts1` adds and removes the accounts collections sync with.
 //! - `Sync1` runs and reports sync passes, and settles conflicts.
 //! - `Reminders1` fires the alarms of events and tasks as notifications.
@@ -52,8 +52,8 @@ pub use proxy::{
 };
 pub use types::{
     Account, AccountStatus, AuthKind, Collection, CollectionKind, Conflict, ConflictKind,
-    ContactSummary, Item, ItemKind, ItemRef, Occurrence, Provider, Reminder, TodoStatus,
-    TodoSummary,
+    ContactDate, ContactSummary, DateKind, Item, ItemKind, ItemRef, Occurrence, Provider, Reminder,
+    TodoStatus, TodoSummary,
 };
 
 /// The well-known name `syzygyd` owns on the session bus.

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use syzygy_proto::{
-    Account, AccountStatus, Collection, CollectionKind, Conflict, ContactSummary, Error, Item,
-    ItemRef, Occurrence, Provider, Reminder, TodoSummary,
+    Account, AccountStatus, Collection, CollectionKind, Conflict, ContactDate, ContactSummary,
+    Error, Item, ItemRef, Occurrence, Provider, Reminder, TodoSummary,
 };
 use zbus::object_server::SignalEmitter;
 
@@ -164,15 +164,7 @@ impl Calendar {
         to: &str,
         calendars: Vec<String>,
     ) -> Result<Vec<Occurrence>, Error> {
-        let (from, to) = (date_argument(from)?, date_argument(to)?);
-        if to < from {
-            return Err(Error::InvalidArgument(format!("{to} is before {from}")));
-        }
-        if (to - from).num_days() > MAX_RANGE_DAYS {
-            return Err(Error::InvalidArgument(format!(
-                "ranges are limited to {MAX_RANGE_DAYS} days"
-            )));
-        }
+        let (from, to) = range_arguments(from, to)?;
         self.shared
             .worker
             .run(move |state| state.occurrences(from, to, &calendars))
@@ -365,6 +357,19 @@ impl Contacts {
         self.0
             .worker
             .run(move |state| state.contacts(&books, Some(&needle)))
+            .await?
+    }
+
+    async fn dates(
+        &self,
+        from: &str,
+        to: &str,
+        books: Vec<String>,
+    ) -> Result<Vec<ContactDate>, Error> {
+        let (from, to) = range_arguments(from, to)?;
+        self.0
+            .worker
+            .run(move |state| state.dates(&books, from, to))
             .await?
     }
 
@@ -651,6 +656,20 @@ async fn series(
         .await??;
     let outcome = shared.written(emitter, written).await;
     Ok((outcome.successor.unwrap_or_default(), outcome.revision))
+}
+
+/// A date range's two ends, `from` up to, not including, `to`.
+fn range_arguments(from: &str, to: &str) -> Result<(NaiveDate, NaiveDate), Error> {
+    let (from, to) = (date_argument(from)?, date_argument(to)?);
+    if to < from {
+        return Err(Error::InvalidArgument(format!("{to} is before {from}")));
+    }
+    if (to - from).num_days() > MAX_RANGE_DAYS {
+        return Err(Error::InvalidArgument(format!(
+            "ranges are limited to {MAX_RANGE_DAYS} days"
+        )));
+    }
+    Ok((from, to))
 }
 
 fn date_argument(text: &str) -> Result<NaiveDate, Error> {

@@ -15,8 +15,8 @@ use chrono::NaiveDate;
 use futures_util::{FutureExt, Stream, StreamExt};
 
 use crate::{
-    Change, Client, Collection, CollectionKind, ContactSummary, Error, ItemKind, ItemRef,
-    Occurrence, TodoSummary,
+    Change, Client, Collection, CollectionKind, ContactDate, ContactSummary, Error, ItemKind,
+    ItemRef, Occurrence, TodoSummary,
 };
 
 /// A view: every listing of what it covers, the first as it is now, then
@@ -124,6 +124,40 @@ impl Client {
                 async move {
                     let books: Vec<&str> = names.iter().map(String::as_str).collect();
                     client.contacts(&books).await
+                }
+            },
+        ))
+    }
+
+    /// The birthdays and anniversaries on the dates `from` up to, not
+    /// including, `to`, in the address books named or in all, as
+    /// [`Self::dates`] gives them, kept current.
+    pub async fn watch_dates(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        books: &[&str],
+    ) -> Result<Live<ContactDate>, Error> {
+        let filter = Filter::new(books);
+        let client = self.clone();
+        let names = filter.names.clone();
+        Ok(watch(
+            self.changes().await?,
+            move |change| match change {
+                Change::Items {
+                    kind: CollectionKind::AddressBook,
+                    collection,
+                    ..
+                } => filter.covers(collection),
+                Change::Collections => true,
+                _ => false,
+            },
+            move || {
+                let client = client.clone();
+                let names = names.clone();
+                async move {
+                    let books: Vec<&str> = names.iter().map(String::as_str).collect();
+                    client.dates(from, to, &books).await
                 }
             },
         ))
@@ -254,6 +288,7 @@ mod tests {
         send(&client.watch_agenda(day, day, &[]));
         send(&client.watch_todos(&[]));
         send(&client.watch_contacts(&[]));
+        send(&client.watch_dates(day, day, &[]));
         send(&client.watch_collections());
     }
 }

@@ -970,6 +970,25 @@ async fn the_agenda_view_follows_its_calendars_in_an_agendas_order() {
 }
 
 #[tokio::test]
+async fn the_dates_view_follows_changes() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let mut dates = client
+        .watch_dates(day("2026-10-01"), day("2027-10-01"), &[])
+        .await
+        .unwrap();
+    assert!(next(&mut dates).await.is_empty());
+
+    let mut ada = Contact::new("Ada Lovelace");
+    ada.anniversary = Some(Birthday::Date(NaiveDate::from_ymd_opt(1835, 7, 8).unwrap()));
+    client.create_contact("personal", &ada).await.unwrap();
+    let listed = next(&mut dates).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].date, day("2027-07-08"));
+    assert_eq!(listed[0].years, Some(192));
+}
+
+#[tokio::test]
 async fn the_task_contact_and_collection_views_follow_changes() {
     let harness = fixtures().await;
     let client = &harness.client;

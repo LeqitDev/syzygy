@@ -22,8 +22,8 @@
 #![allow(missing_docs)]
 
 use crate::{
-    AccountStatus, Collection, CollectionKind, Conflict, ContactSummary, Error, Item, ItemRef,
-    Occurrence, Reminder, TodoSummary,
+    AccountStatus, Collection, CollectionKind, Conflict, ContactDate, ContactSummary, Error, Item,
+    ItemRef, Occurrence, Reminder, TodoSummary,
 };
 
 /// Collections, and the changes to them and to what is in them.
@@ -206,9 +206,16 @@ pub trait Contacts1 {
     fn list(&self, books: &[&str]) -> Result<Vec<ContactSummary>, Error>;
 
     /// The contacts, not groups, whose name, nickname, email, phone number,
-    /// organisation or category contains `needle`, ignoring case; phone
-    /// numbers also match on their digits alone.
+    /// organisation, category, or social or chat username or address
+    /// contains `needle`, ignoring case and a leading `@`; phone numbers also
+    /// match on their digits alone.
     fn search(&self, needle: &str, books: &[&str]) -> Result<Vec<ContactSummary>, Error>;
+
+    /// The birthdays and anniversaries of the contacts in the address books
+    /// named, or in all of them when none are, that fall on the dates from
+    /// `from` up to, not including, `to` (`YYYY-MM-DD`). Sorted by date, then
+    /// name.
+    fn dates(&self, from: &str, to: &str, books: &[&str]) -> Result<Vec<ContactDate>, Error>;
 
     /// The file holding the contact `uid` in `book`.
     fn get(&self, book: &str, uid: &str) -> Result<Item, Error>;

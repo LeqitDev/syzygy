@@ -12,11 +12,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use cosmic_pim_core::Store;
+use cosmic_pim_core::birthdays;
 use cosmic_pim_core::model::{Contact, local_timezone};
 use syzygy_proto::{
-    Collection, CollectionKind, ContactSummary, Error, Item, Occurrence, TodoSummary,
+    Collection, CollectionKind, ContactDate, ContactSummary, DateKind, Error, Item, Occurrence,
+    TodoSummary,
 };
 use tokio::sync::{oneshot, watch};
 
@@ -198,15 +200,88 @@ impl State {
         let mut contacts: Vec<(&Contact, &str)> = self
             .catalog
             .contacts(books)
-            .filter(|(contact, _)| {
-                needle.is_none_or(|needle| !contact.is_group && contact.matches(needle))
+            .filter(|(card, _)| {
+                needle.is_none_or(|needle| {
+                    !card.contact.is_group
+                        && (card.contact.matches(needle) || card.has_handle(needle))
+                })
             })
+            .map(|(card, revision)| (&card.contact, revision))
             .collect();
         contacts.sort_by_key(|(contact, _)| contact.sort_key());
         Ok(contacts
             .into_iter()
             .map(|(contact, revision)| wire::contact(contact, revision))
             .collect())
+    }
+
+    /// The birthdays and anniversaries in the books named, or in all, that
+    /// fall in `from..to`, by date and then name.
+    ///
+    /// Birthdays are cosmic-pim's, as Slate shows them. Anniversaries follow
+    /// the same rules: none before the year it began, and 29 February on 28
+    /// February in a common year.
+    pub fn dates(
+        &self,
+        books: &[String],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<ContactDate>, Error> {
+        self.check_collections(CollectionKind::AddressBook, books)?;
+        let people: Vec<_> = self
+            .catalog
+            .contacts(books)
+            .map(|(card, _)| card)
+            .filter(|card| !card.contact.is_group)
+            .collect();
+        let born: Vec<Contact> = people
+            .iter()
+            .filter(|card| {
+                card.contact.birthday.is_some() || card.contact.birthday_month_day.is_some()
+            })
+            .map(|card| card.contact.clone())
+            .collect();
+        let mut out: Vec<ContactDate> = birthdays::in_range(&born, from, to)
+            .into_iter()
+            .map(|birthday| ContactDate {
+                book: birthday.book_id,
+                uid: birthday.uid,
+                display_name: birthday.name,
+                kind: DateKind::Birthday,
+                date: wire::date(birthday.date),
+                years: birthday.turns.unwrap_or(-1),
+            })
+            .collect();
+        for card in people {
+            let Some(day) = card.anniversary else {
+                continue;
+            };
+            for year in from.year()..=to.year() {
+                if day.year().is_some_and(|began| year < began) {
+                    continue;
+                }
+                let Some(date) = day.in_year(year).filter(|date| (from..to).contains(date)) else {
+                    continue;
+                };
+                out.push(ContactDate {
+                    book: card.contact.addressbook_id.clone(),
+                    uid: card.contact.uid.clone(),
+                    display_name: card.contact.label(),
+                    kind: DateKind::Anniversary,
+                    date: wire::date(date),
+                    years: day.year().map_or(-1, |began| year - began),
+                });
+            }
+        }
+        // `YYYY-MM-DD` sorts as the dates do.
+        out.sort_by(|a, b| {
+            (&a.date, &a.display_name, a.kind == DateKind::Anniversary).cmp(&(
+                &b.date,
+                &b.display_name,
+                b.kind == DateKind::Anniversary,
+            ))
+        });
+        Ok(out)
     }
 
     /// The file holding an item, as it is on disk now.

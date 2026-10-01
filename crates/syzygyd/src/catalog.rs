@@ -21,6 +21,7 @@ use cosmic_pim_core::ical::{parse_ics, parse_todos};
 use cosmic_pim_core::model::{CalendarMeta, Contact, Todo};
 use cosmic_pim_core::store::{contacts, vdir};
 use cosmic_pim_core::vcard::parse_vcards;
+use syzygy_format::{CardExtras, Day};
 use syzygy_proto::{CollectionKind, ItemKind, ItemRef};
 
 /// The items in one collection that changed in one rescan.
@@ -142,7 +143,7 @@ impl Catalog {
     pub fn contacts<'a>(
         &'a self,
         books: &'a [String],
-    ) -> impl Iterator<Item = (&'a Contact, &'a str)> {
+    ) -> impl Iterator<Item = (&'a Card, &'a str)> {
         self.selected(CollectionKind::AddressBook, books)
             .flat_map(|c| c.files.values())
             .flat_map(|f| f.contacts.iter().map(|card| (card, f.revision.as_str())))
@@ -213,6 +214,43 @@ struct Collection {
     by_uid: HashMap<String, String>,
 }
 
+/// A contact or group as the catalog keeps it.
+pub struct Card {
+    /// As cosmic-pim reads it, with its `raw` text dropped: a card with a
+    /// photo can run to hundreds of kilobytes, and `Get` reads the file
+    /// afresh anyway.
+    pub contact: Contact,
+    /// The usernames and addresses of its social profiles and chat
+    /// accounts, lowercased, to search.
+    pub handles: Vec<String>,
+    /// Its anniversary.
+    pub anniversary: Option<Day>,
+}
+
+impl Card {
+    fn new(contact: Contact, extras: Option<&CardExtras>) -> Self {
+        let handles = extras
+            .iter()
+            .flat_map(|extras| extras.socials.iter().chain(&extras.chats))
+            .flat_map(|profile| [&profile.username, &profile.uri])
+            .flatten()
+            .map(|handle| handle.to_lowercase())
+            .collect();
+        Self {
+            contact,
+            handles,
+            anniversary: extras.and_then(|extras| extras.anniversary),
+        }
+    }
+
+    /// Whether one of its handles contains `needle`, ignoring case and a
+    /// leading `@`: `@ada` finds the username `ada` too.
+    pub fn has_handle(&self, needle: &str) -> bool {
+        let needle = needle.trim().trim_start_matches('@').to_lowercase();
+        !needle.is_empty() && self.handles.iter().any(|handle| handle.contains(&needle))
+    }
+}
+
 /// One `.ics` or `.vcf` file and the items in it.
 struct File {
     stamp: Stamp,
@@ -220,9 +258,7 @@ struct File {
     /// UIDs of the VEVENTs, each once however many overrides it has.
     events: Vec<String>,
     todos: Vec<Todo>,
-    /// Parsed with their `raw` text dropped: a card with a photo can run to
-    /// hundreds of kilobytes, and `Get` reads the file afresh anyway.
-    contacts: Vec<Contact>,
+    contacts: Vec<Card>,
 }
 
 /// What decides whether a file needs reading again.
@@ -238,7 +274,7 @@ impl File {
         collection: &str,
         name: &str,
         text: &str,
-    ) -> (Vec<String>, Vec<Todo>, Vec<Contact>) {
+    ) -> (Vec<String>, Vec<Todo>, Vec<Card>) {
         match kind {
             CollectionKind::Calendar => {
                 let mut events: Vec<String> = Vec::new();
@@ -250,10 +286,23 @@ impl File {
                 (events, parse_todos(text, collection, name), Vec::new())
             }
             CollectionKind::AddressBook => {
-                let mut cards = parse_vcards(text, collection, name);
-                for card in &mut cards {
-                    card.raw = String::new();
-                }
+                let extras = syzygy_format::read_cards(text);
+                let cards = parse_vcards(text, collection, name)
+                    .into_iter()
+                    .map(|mut contact| {
+                        contact.raw = String::new();
+                        // By UID, or the only card of a one-card file, as
+                        // cosmic-pim finds a card to patch.
+                        let found = match extras.as_slice() {
+                            [(_, only)] => Some(only),
+                            all => all
+                                .iter()
+                                .find(|(uid, _)| uid.as_deref() == Some(contact.uid.as_str()))
+                                .map(|(_, extras)| extras),
+                        };
+                        Card::new(contact, found)
+                    })
+                    .collect();
                 (Vec::new(), Vec::new(), cards)
             }
         }
@@ -271,7 +320,7 @@ impl File {
             .chain(
                 self.contacts
                     .iter()
-                    .map(move |c| item(ItemKind::Contact, &c.uid)),
+                    .map(move |c| item(ItemKind::Contact, &c.contact.uid)),
             )
     }
 }
@@ -518,7 +567,10 @@ mod tests {
         assert!(catalog.contains(CollectionKind::AddressBook, "personal"));
         let todos: Vec<&str> = catalog.todos(&[]).map(|(t, _)| t.uid.as_str()).collect();
         assert_eq!(todos, ["todo-1"]);
-        let cards: Vec<&Contact> = catalog.contacts(&[]).map(|(card, _)| card).collect();
+        let cards: Vec<&Contact> = catalog
+            .contacts(&[])
+            .map(|(card, _)| &card.contact)
+            .collect();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].label(), "Ada Lovelace");
         assert!(cards[0].raw.is_empty());

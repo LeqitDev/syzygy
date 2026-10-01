@@ -9,10 +9,13 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use chrono::NaiveDate;
 use common::fixtures::{day, item};
 use common::servers::{Feed, PASSWORD, Radicale, USER, free_port};
 use common::{Data, Harness, next_matching};
-use syzygy_client::{AuthKind, Change, Collection, CollectionKind, ConflictKind, Error, ItemKind};
+use syzygy_client::{
+    AuthKind, Birthday, Change, Collection, CollectionKind, ConflictKind, Error, ItemKind, Profile,
+};
 use syzygy_proto::BUS_NAME;
 use zbus::fdo::RequestNameFlags;
 
@@ -213,6 +216,72 @@ async fn changes_travel_both_ways() {
             .iter()
             .all(|(uid, _)| uid != "planned")
     );
+}
+
+/// Radicale reads and writes cards again with vobject, which drops what
+/// follows an unescaped comma in TEXT: social and chat accounts and an
+/// anniversary go up and come back down as they were.
+#[tokio::test]
+async fn socials_chats_and_anniversaries_survive_the_server() {
+    let synced = Synced::start().await;
+    let client = &synced.harness.client;
+    let book = synced.collection(CollectionKind::AddressBook).await.id;
+    let mut changes = client.changes().await.unwrap();
+
+    let anniversary = Some(Birthday::Date(NaiveDate::from_ymd_opt(1835, 7, 8).unwrap()));
+    client
+        .edit_contact(&book, "ada", |contact| {
+            contact.socials = vec![
+                Profile::social("Instagram", "ada, the countess")
+                    .with_link("https://www.instagram.com/ada"),
+                Profile::social("Discord", "ada_l"),
+            ];
+            contact.chats = vec![Profile::chat("Matrix", "matrix:u/ada:example.org")];
+            contact.anniversary = anniversary;
+        })
+        .await
+        .unwrap();
+    next_matching(&mut changes, pushed).await;
+    let uploaded = synced
+        .radicale
+        .get("people/ada.vcf")
+        .await
+        .expect("on the server");
+    assert!(uploaded.contains("X-SOCIALPROFILE"), "{uploaded}");
+
+    // Changed on the server, so the pass down brings the server's copy.
+    let on_server = uploaded.replace("END:VCARD", "NOTE:from the server\r\nEND:VCARD");
+    synced
+        .radicale
+        .put("people/ada.vcf", "text/vcard", &on_server)
+        .await;
+    client.sync(None).await.unwrap();
+    next_matching(&mut changes, |c| matches!(c, Change::Items { .. })).await;
+
+    let ada = client.contact(&book, "ada").await.unwrap();
+    assert_eq!(ada.note.as_deref(), Some("from the server"));
+    let socials: Vec<_> = ada
+        .socials
+        .iter()
+        .map(|p| (p.service.as_deref(), p.username.as_deref(), p.link()))
+        .collect();
+    assert_eq!(
+        socials,
+        [
+            (
+                Some("Instagram"),
+                Some("ada, the countess"),
+                Some("https://www.instagram.com/ada".to_owned())
+            ),
+            (Some("Discord"), Some("ada_l"), None),
+        ],
+        "{on_server}"
+    );
+    assert_eq!(
+        ada.chats[0].uri.as_deref(),
+        Some("matrix:u/ada:example.org")
+    );
+    assert_eq!(ada.anniversary, anniversary);
 }
 
 #[tokio::test]

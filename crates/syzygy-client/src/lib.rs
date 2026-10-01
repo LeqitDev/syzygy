@@ -104,7 +104,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
 use futures_util::{Stream, StreamExt};
 pub use syzygy_proto::{
     Account, AccountStatus, AuthKind, Collection, CollectionKind, Conflict, ConflictKind,
-    ContactSummary, Error, Item, ItemKind, ItemRef, Provider, Reminder, TodoStatus,
+    ContactSummary, DateKind, Error, Item, ItemKind, ItemRef, Provider, Reminder, TodoStatus,
 };
 use syzygy_proto::{
     Accounts1Proxy, Calendar1Proxy, Collections1Proxy, Contacts1Proxy, Reminders1Proxy, Sync1Proxy,
@@ -203,13 +203,33 @@ impl Client {
     }
 
     /// The contacts, not groups, matching `needle` by name, nickname, email,
-    /// phone number, organisation or category.
+    /// phone number, organisation, category, or social or chat username or
+    /// address.
     pub async fn search_contacts(
         &self,
         needle: &str,
         books: &[&str],
     ) -> Result<Vec<ContactSummary>, Error> {
         self.contacts.search(needle, books).await
+    }
+
+    /// The birthdays and anniversaries of the contacts in the books named,
+    /// or in all when none are, that fall on the dates `from` up to, not
+    /// including, `to`; by date, then name.
+    pub async fn dates(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        books: &[&str],
+    ) -> Result<Vec<ContactDate>, Error> {
+        let from = from.format("%Y-%m-%d").to_string();
+        let to = to.format("%Y-%m-%d").to_string();
+        self.contacts
+            .dates(&from, &to, books)
+            .await?
+            .into_iter()
+            .map(ContactDate::try_from)
+            .collect()
     }
 
     /// The file holding the contact `uid` in `book`.
@@ -746,6 +766,41 @@ impl TryFrom<syzygy_proto::TodoSummary> for TodoSummary {
             percent_complete: wire.percent_complete,
             categories: wire.categories,
             revision: wire.revision,
+        })
+    }
+}
+
+/// A contact's birthday or anniversary, on the day it falls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactDate {
+    /// The address book the contact lives in.
+    pub book: String,
+    /// The contact's UID.
+    pub uid: String,
+    /// The name to show.
+    pub display_name: String,
+    /// Which date it is.
+    pub kind: DateKind,
+    /// The day it falls on. One on 29 February falls on 28 February in a
+    /// common year.
+    pub date: NaiveDate,
+    /// How many years it marks, the age turned or the years since the
+    /// wedding, when the card gives the year.
+    pub years: Option<u32>,
+}
+
+impl TryFrom<syzygy_proto::ContactDate> for ContactDate {
+    type Error = Error;
+
+    fn try_from(wire: syzygy_proto::ContactDate) -> Result<Self, Error> {
+        Ok(Self {
+            date: NaiveDate::parse_from_str(&wire.date, "%Y-%m-%d")
+                .map_err(|_| invalid(&wire.date))?,
+            years: u32::try_from(wire.years).ok(),
+            book: wire.book,
+            uid: wire.uid,
+            display_name: wire.display_name,
+            kind: wire.kind,
         })
     }
 }

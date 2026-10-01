@@ -12,7 +12,9 @@ use common::{assert_quiet, next_change};
 use cosmic_pim_core::Store;
 use cosmic_pim_core::model::{Contact, Event, Rgb, Typed, local_timezone};
 use cosmic_pim_core::store::contacts::ContactStore;
-use syzygy_client::{Change, Collection, CollectionKind, Error, ItemKind, TodoStatus, When};
+use syzygy_client::{
+    Change, Collection, CollectionKind, DateKind, Error, ItemKind, TodoStatus, When,
+};
 
 #[tokio::test]
 async fn collections_of_both_kinds_may_share_a_name() {
@@ -164,6 +166,108 @@ async fn contacts_are_listed_with_groups_and_searched_without() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+/// Ada's accounts, as RFC 9554 writes them, and her dates.
+const ADA: &str = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:ada\r\nFN:Ada Lovelace\r\n\
+    BDAY:18151210\r\nANNIVERSARY:18350708\r\n\
+    SOCIALPROFILE;SERVICE-TYPE=Discord;VALUE=text:ada_l\r\n\
+    SOCIALPROFILE;SERVICE-TYPE=Instagram;USERNAME=AdaCodes:https://www.instagram.com/adacodes\r\n\
+    IMPP;SERVICE-TYPE=Matrix:matrix:u/ada:example.org\r\n\
+    END:VCARD\r\n";
+
+/// A birthday without its year, and an anniversary on a leap day, as a 3.0
+/// card from Evolution or KDE spells it.
+const LEAP: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:leap\r\nFN:Leap Year\r\n\
+    BDAY:--0415\r\nX-ANNIVERSARY:2000-02-29\r\nEND:VCARD\r\n";
+
+#[tokio::test]
+async fn contacts_are_found_by_their_social_and_chat_handles() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    client
+        .put_contact_item("personal", "ada", ADA, None)
+        .await
+        .unwrap();
+
+    for needle in [
+        "ada_l",
+        "@ada_l",
+        "adacodes",
+        "instagram.com/adacodes",
+        "matrix:u/ada",
+    ] {
+        let found = client.search_contacts(needle, &[]).await.unwrap();
+        let uids: Vec<&str> = found.iter().map(|c| c.uid.as_str()).collect();
+        assert_eq!(uids, ["ada"], "searching for {needle}");
+    }
+    // The service is no handle: everyone on Discord isn't a match for it.
+    assert!(
+        client
+            .search_contacts("discord", &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn birthdays_and_anniversaries_are_listed_by_date() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    client
+        .put_contact_item("personal", "ada", ADA, None)
+        .await
+        .unwrap();
+    client
+        .put_contact_item("personal", "leap", LEAP, None)
+        .await
+        .unwrap();
+
+    let dates = client
+        .dates(day("2027-01-01"), day("2028-01-01"), &[])
+        .await
+        .unwrap();
+    let listed: Vec<(String, DateKind, Option<u32>, &str)> = dates
+        .iter()
+        .map(|d| (d.date.to_string(), d.kind, d.years, d.uid.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            // 29 February falls on the 28th in a common year.
+            ("2027-02-28".into(), DateKind::Anniversary, Some(27), "leap"),
+            ("2027-04-15".into(), DateKind::Birthday, None, "leap"),
+            ("2027-07-08".into(), DateKind::Anniversary, Some(192), "ada"),
+            ("2027-12-10".into(), DateKind::Birthday, Some(212), "ada"),
+        ]
+    );
+    assert_eq!(dates[3].display_name, "Ada Lovelace");
+
+    // Nothing before the year it began; a date without a year has none.
+    let early = client
+        .dates(day("1830-01-01"), day("1831-01-01"), &[])
+        .await
+        .unwrap();
+    let listed: Vec<(String, &str)> = early
+        .iter()
+        .map(|d| (d.date.to_string(), d.uid.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("1830-04-15".to_owned(), "leap"),
+            ("1830-12-10".to_owned(), "ada")
+        ]
+    );
+
+    let refused = client
+        .dates(day("2027-02-01"), day("2027-01-01"), &[])
+        .await;
+    assert!(
+        matches!(refused, Err(Error::InvalidArgument(_))),
+        "{refused:?}"
     );
 }
 
