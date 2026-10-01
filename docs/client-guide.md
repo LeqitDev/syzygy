@@ -11,7 +11,7 @@ other languages speak the same contract over D-Bus, described in
 
 - **calendars and tasks:** events expanded into occurrences, series and overrides
   applied, and tasks with their status, dates and hierarchy;
-- **contacts**, with search;
+- **contacts**, with search, and their birthdays and anniversaries by date;
 - **accounts** on CalDAV and CardDAV servers, synced in the background, with their
   passwords and tokens kept inside the daemon;
 - **reminders**, fired as desktop notifications;
@@ -132,6 +132,7 @@ while let Some(listing) = agenda.next().await {
 | `watch_agenda(from, to, calendars)` | `Occurrence` | the events in those calendars, and the timezone |
 | `watch_todos(calendars)` | `TodoSummary` | the tasks in those calendars, and the timezone |
 | `watch_contacts(books)` | `ContactSummary` | the cards in those address books |
+| `watch_dates(from, to, books)` | `ContactDate` | the birthdays and anniversaries in those address books |
 | `watch_collections()` | `Collection` | calendars and address books coming, going, or being renamed |
 
 - **The agenda** comes in an agenda's order: by the day each occurrence starts on,
@@ -170,6 +171,12 @@ for occurrence in client.occurrences(today, today + Days::new(7), &[]).await? {
 // Tasks in one calendar, and a contact search.
 let todos = client.todos(&["personal"]).await?;
 let found = client.search_contacts("ada", &[]).await?;
+
+// Birthdays and anniversaries in the month ahead.
+for date in client.dates(today, today + Days::new(30), &[]).await? {
+    let years = date.years.map(|n| format!(", {n} years")).unwrap_or_default();
+    println!("{}: {} ({:?}{years})", date.date, date.display_name, date.kind);
+}
 ```
 
 - **Occurrences** from `occurrences` come all-day first, then by start. That suits one
@@ -178,7 +185,14 @@ let found = client.search_contacts("ada", &[]).await?;
 - An occurrence of a series carries `recurrence_id`, the instance's original start,
   which the [recurring event calls](#recurring-events) take.
 - `todos` returns unfinished tasks first, then by due date and priority.
-- `contacts` includes groups (`is_group`); `search_contacts` leaves them out.
+- `contacts` includes groups (`is_group`); `search_contacts` leaves them out. A search
+  matches names, nicknames, emails, phone numbers (also by their digits alone),
+  organisations, categories, and the usernames and addresses of social and chat
+  accounts, ignoring case and a leading `@`.
+- `dates` gives each birthday (`DateKind::Birthday`) and anniversary
+  (`DateKind::Anniversary`) on the day it falls in the range, by date, then name.
+  `years` is the age turned or the years married, when the card gives the year. One on
+  29 February falls on 28 February in a common year, as Slate shows birthdays.
 
 ## Editing
 
@@ -243,6 +257,28 @@ let uid = client.create_event("personal", &dentist).await?;
 
 let uid = client.create_todo("personal", &Todo::new("Try syzygy")).await?;
 ```
+
+**Beyond time and place.** An `Event` also has:
+
+- `status`: `EventStatus::Tentative`, `Confirmed` or `Cancelled`, when the file says;
+- `busy`: whether it makes its time busy (true unless the file says it leaves it free);
+- `privacy`: `Privacy::Public`, `Private` or `Confidential`;
+- `categories`, a `url`, and its own `color`, a CSS colour name such as `turquoise`;
+- `conferences`: where to join it, each a `uri`, a `label` and its `features` (`audio`,
+  `video`, `phone`, and so on). Google's Meet links (`X-GOOGLE-CONFERENCE`) read as one
+  too.
+
+```rust
+use syzygy_client::{Conference, EventStatus};
+
+let mut review = dentist.clone();
+review.summary = "Design review".into();
+review.status = Some(EventStatus::Tentative);
+review.conferences = vec![Conference::video("https://meet.jit.si/review").with_label("Join")];
+let uid = client.create_event("work", &review).await?;
+```
+
+They follow an edit's [scope](#recurring-events) like every other field.
 
 **The calls:**
 
@@ -334,6 +370,31 @@ client
 - An entry read from a card keeps its line's parameters when it goes back. An entry from
   a labelled group (Apple's `item1.EMAIL` with an `item1.X-ABLabel`) is changed in place,
   label and all. Removing one from the list leaves it on the card, as cosmic-pim does.
+- **Social and chat accounts** are `socials` and `chats`, lists of `Profile`: a
+  `service`, a `username` and a `uri`. Each needs a link, or a username and the service
+  it is on.
+
+  ```rust
+  use syzygy_client::Profile;
+
+  ada.socials.push(Profile::social("Discord", "ada_l"));
+  ada.socials.push(Profile::social("Instagram", "ada").with_link("https://www.instagram.com/ada"));
+  ada.chats.push(Profile::chat("Matrix", "matrix:u/ada:example.org"));
+  ```
+
+  `Profile::link()` gives the link, or builds one from the username for well-known
+  services such as Instagram, Mastodon (`@ada@example.social`), GitHub or Bluesky.
+
+  They are written as RFC 9554's `SOCIALPROFILE` and as `IMPP` on a vCard 4.0 card, and
+  as Apple writes them on a 3.0 one, so other apps show them. An entry read from a card
+  keeps its spelling. One Apple labelled in a group is changed in place when only its
+  address changes; changed further or removed, its group goes, label and all.
+- **An anniversary** is `anniversary`, a date with or without the year, like
+  `birthday`.
+- **Friend groups** are either kind of grouping vCard has: a **group** card (below),
+  which lists its members and lives in one address book, as iCloud keeps them; or a
+  **category** on each contact, a tag that works across address books, as Nextcloud
+  shows its groups.
 - **Groups** are cards of their own. `group(book, uid)` gives a `Group`, its name and its
   members' UIDs. `create_group` and `edit_group` make and change them. Members named some
   other way than by UID, such as by email address, aren't listed and are kept. `contact`

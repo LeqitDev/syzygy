@@ -119,7 +119,8 @@ one interval, an override lands on its neighbour's. `syzygy-client` does all of 
 | Method | In | Out | |
 |---|---|---|---|
 | `List` | `as books` | `a(ssssasasbs)` [ContactSummary](#contactsummary) | Every contact, groups included, by name |
-| `Search` | `s needle, as books` | `a(ssssasasbs)` | Contacts, not groups, whose name, nickname, email, phone number, organisation or category contains `needle`, ignoring case. Phone numbers also match on their digits alone |
+| `Search` | `s needle, as books` | `a(ssssasasbs)` | Contacts, not groups, whose name, nickname, email, phone number, organisation, category, or social or chat username or address contains `needle`, ignoring case and a leading `@`. Phone numbers also match on their digits alone |
+| `Dates` | `s from, s to, as books` | `a(sssssi)` [ContactDate](#contactdate) | The birthdays and anniversaries that fall on the dates `from` up to, not including, `to`, by date, then name. The range is limited as in `Calendar1.Occurrences` |
 | `Get` | `s book, s uid` | `(ss)` [Item](#item) | The file holding the card |
 | `Put` | `s book, s uid, s text, s if_revision` | `s revision` | Writes vCard text as the card's file |
 | `Remove` | `s book, s uid, s if_revision` | | Removes the card, and its file unless others share it |
@@ -231,6 +232,17 @@ empty), `feed` (an ICS subscription).
 
 `(ssssasasbs)`: `book`, `uid`, `display_name`, `organisation`, `emails`, `phones` (as
 written), `is_group`, `revision`.
+
+### ContactDate
+
+`(sssssi)`:
+- `book`, `uid`, `display_name`, as in [ContactSummary](#contactsummary);
+- `kind`: `birthday` or `anniversary`. Anniversaries are read from `ANNIVERSARY`,
+  `X-ANNIVERSARY`, `X-EVOLUTION-ANNIVERSARY`, or Apple's `X-ABDATE` labelled as one;
+- `date`: the day it falls on in the range. One on 29 February falls on 28 February in a
+  common year;
+- `years`: the age turned or the years since the wedding, or -1 when the card gives no
+  year.
 
 ### Item
 

@@ -598,6 +598,57 @@ What changed from the plan:
 - **Removing a labelled entry leaves it on the card**, as cosmic-pim's patcher does:
   grouped lines are only ever edited in place.
 
+### After the client: richer contacts and events
+
+Asked for on 2026-10-01: extensions to contacts and events. The user proposed "socials"
+(usernames and links for Discord, Instagram, LinkedIn…) and asked about friend groups,
+which vCard already has twice: group cards, and categories. They picked socials and
+chats, birthdays and anniversaries on the bus, and an event's status, privacy and call
+links, and said "i'd like to have it in syzygy": no cosmic-pim patch.
+
+- [x] **`crates/syzygy-format`** (MPL-2.0) reads and writes what cosmic-pim keeps but
+      doesn't model. It reads lines with cosmic-pim's own content-line reader, and
+      writes with its patcher, so only the lines named change.
+  - Cards: RFC 9554 `SOCIALPROFILE` (`SERVICE-TYPE`, `USERNAME`, `VALUE=text` for a
+    username alone) and Apple's `X-SOCIALPROFILE` (`TYPE`, `X-USER`); `IMPP` with
+    `SERVICE-TYPE` or Apple's `X-SERVICE-TYPE`; the anniversary as `ANNIVERSARY`,
+    `X-ANNIVERSARY`, `X-EVOLUTION-ANNIVERSARY`, or Apple's `X-ABDATE` labelled
+    `_$!<Anniversary>!$_`. A new entry is written in the card's dialect: the standard's
+    spelling on 4.0, Apple's on 3.0. A URI-valued line with no address gets Apple's
+    `x-apple:` placeholder and the username.
+  - Events: `STATUS`, `TRANSP`, `CLASS`, `CATEGORIES`, `URL`, RFC 7986 `COLOR` and
+    `CONFERENCE` (`VALUE=URI`, `FEATURE`, `LABEL`), and Google's `X-GOOGLE-CONFERENCE`,
+    all from `Event::other`. cosmic-pim's patch of an event leaves those lines alone,
+    so they are patched on after it, in the component found by UID and RECURRENCE-ID as
+    cosmic-pim finds it.
+- [x] **Client:** `Contact::socials`, `chats` (both `Vec<Profile>`) and `anniversary`;
+      `Event::status`, `busy`, `privacy`, `categories`, `url`, `color`, `conferences`.
+      `Profile::link` builds a link from a username for well-known services.
+- [x] **Daemon:** the catalog keeps each card's handles and anniversary. `Search`
+      matches handles. `Contacts1.Dates` lists birthdays (cosmic-pim's `birthdays`) and
+      anniversaries (the same rules) in a range. Client `dates` and `watch_dates`,
+      `syzygyctl dates`.
+- [x] **Gate:** 24 unit tests in syzygy-format; in the daemon's tests, contacts and
+      events with the new fields under each scope, an Apple card, search by handle,
+      dates with a leap day and before a year began, the dates view, and a Radicale
+      round trip.
+
+What changed from the plan:
+
+- **Lines are read with cosmic-pim's content lines, not calcard.** Each entry needs the
+  line it came from to write back, which the line reader gives directly.
+- **A chat account needs no address.** With a service and a username it gets Apple's
+  `x-apple:` placeholder, as iOS writes such accounts, so a Discord name can be a chat
+  account too.
+- **A grouped account that is removed, or changed beyond its address, takes its group
+  with it**, label and all, and an edited one is written again on a line of its own.
+  Grouped emails and phones still stay on the card, as cosmic-pim does.
+- **New entries come back after the others of their property.** A list is read in file
+  order, and an entry is written next to its property's other lines.
+- **No status or colour on the `Occurrence` wire type yet.** Occurrences come from
+  cosmic-pim's index, which doesn't carry them; an agenda that wants to strike out
+  cancelled events reads them with `event_at`.
+
 ### Phase 7: optional
 - [ ] Propose a suite-wide sync-owner bus name to cosmic-pim, so that Slate, Circle and
       syzygyd all defer to whichever one holds it. Today only Slate's daemon has such a

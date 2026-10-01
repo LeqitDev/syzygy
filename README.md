@@ -22,8 +22,10 @@ ones Slate, Circle and Envelope use, from the start of the session, and fires
 the alarms of events and tasks as desktop notifications. It leaves syncing to
 Slate's daemon while that runs, and reminders to Slate while either the daemon
 or the app runs, so nothing is done twice. Google accounts added in COSMIC
-Accounts are picked up and synced with the tokens it hands out. In the COSMIC
-launcher, `agenda`, `todo` and `who` search events, tasks and contacts.
+Accounts are picked up and synced with the tokens it hands out. Contacts carry
+their social and chat accounts and anniversaries, and events their status,
+privacy and call links, in the standard properties other apps read. In the
+COSMIC launcher, `agenda`, `todo` and `who` search events, tasks and contacts.
 
 The design and the phased plan are in [`docs/design.md`](docs/design.md).
 
@@ -31,7 +33,8 @@ The design and the phased plan are in [`docs/design.md`](docs/design.md).
 
 - [`docs/client-guide.md`](docs/client-guide.md): using syzygy from a Rust app
   through `syzygy-client`: views that keep themselves current, events, tasks and
-  contacts edited field by field, series by scope, accounts and reminders.
+  contacts edited field by field, series by scope, birthdays and anniversaries,
+  accounts and reminders.
 - [`docs/dbus-api.md`](docs/dbus-api.md): the D-Bus interfaces, for clients in any
   language, with [`data/io.github.leqitdev.Syzygy.xml`](data/io.github.leqitdev.Syzygy.xml)
   to generate bindings from.

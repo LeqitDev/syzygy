@@ -934,6 +934,27 @@ mod tests {
     }
 
     #[test]
+    fn separators_in_a_username_survive_both_dialects() {
+        for (text, uid) in [(MODERN, "modern"), (APPLE, "apple")] {
+            let mut card = read_card(text, uid).unwrap();
+            card.socials.push(social("Some; Site", "ada, the countess"));
+            card.chats.push(Profile {
+                uri: Some("xmpp:ada@example.org".into()),
+                ..social("Jabber, old", "ada; l")
+            });
+            let out = patch_card(text, uid, &card).unwrap();
+            let read = read_card(&out, uid).unwrap();
+            let last = read.socials.last().unwrap();
+            assert_eq!(last.service.as_deref(), Some("Some; Site"), "{out}");
+            assert_eq!(last.username.as_deref(), Some("ada, the countess"), "{out}");
+            let chat = read.chats.last().unwrap();
+            assert_eq!(chat.service.as_deref(), Some("Jabber, old"), "{out}");
+            assert_eq!(chat.username.as_deref(), Some("ada; l"), "{out}");
+            assert_eq!(chat.uri.as_deref(), Some("xmpp:ada@example.org"), "{out}");
+        }
+    }
+
+    #[test]
     fn an_entry_needs_a_link_or_a_username_and_a_service() {
         let mut card = read_card(MODERN, "modern").unwrap();
         card.socials.push(Profile {
