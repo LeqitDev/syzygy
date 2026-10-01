@@ -406,35 +406,8 @@ fn profile_edits(
         .map(|profile| (profile, false))
         .chain(after.chats.iter().map(|profile| (profile, true)));
     for (profile, chat) in entries {
-        let mut profile = profile.tidy();
-        // An entry moved from one list to the other is a new one there.
-        if profile
-            .source
-            .as_ref()
-            .is_some_and(|source| (source.property == IMPP) != chat)
-        {
-            profile.source = None;
-        }
+        let (profile, property) = prepared(profile, chat, version)?;
         let changed = profile.changed();
-        if changed
-            && profile.uri.is_none()
-            && (profile.username.is_none() || profile.service.is_none())
-        {
-            return Err(PatchError::Invalid(format!(
-                "a {} needs a link, or a username and the service it is on",
-                if chat {
-                    "chat account"
-                } else {
-                    "social profile"
-                }
-            )));
-        }
-        let property = match &profile.source {
-            Some(source) => property_of(&source.property),
-            None if chat => IMPP,
-            None if version == WriteVersion::V4 => SOCIALPROFILE,
-            None => X_SOCIALPROFILE,
-        };
         let group = profile
             .source
             .as_ref()
@@ -507,6 +480,43 @@ fn profile_edits(
         edits.insert(property.to_owned(), edit);
     }
     Ok(())
+}
+
+/// `profile` tidied, checked if it changed, and the property it goes in.
+fn prepared(
+    profile: &Profile,
+    chat: bool,
+    version: WriteVersion,
+) -> Result<(Profile, &'static str), PatchError> {
+    let mut profile = profile.tidy();
+    // An entry moved from one list to the other is a new one there.
+    if profile
+        .source
+        .as_ref()
+        .is_some_and(|source| (source.property == IMPP) != chat)
+    {
+        profile.source = None;
+    }
+    if profile.changed()
+        && profile.uri.is_none()
+        && (profile.username.is_none() || profile.service.is_none())
+    {
+        let what = if chat {
+            "chat account"
+        } else {
+            "social profile"
+        };
+        return Err(PatchError::Invalid(format!(
+            "a {what} needs a link, or a username and the service it is on"
+        )));
+    }
+    let property = match &profile.source {
+        Some(source) => property_of(&source.property),
+        None if chat => IMPP,
+        None if version == WriteVersion::V4 => SOCIALPROFILE,
+        None => X_SOCIALPROFILE,
+    };
+    Ok((profile, property))
 }
 
 fn property_of(name: &str) -> &'static str {

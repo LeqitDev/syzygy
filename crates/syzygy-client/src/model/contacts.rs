@@ -5,7 +5,9 @@
 
 use cosmic_pim_core::{model as pim, vcard};
 
-use super::convert::{apply_contact, contact_from};
+use syzygy_format::{CardExtras, PatchError};
+
+use super::convert::{apply_contact, card_extras, contact_from};
 use super::{Contact, Group, Photo};
 use crate::{Client, Error, Item};
 
@@ -14,16 +16,19 @@ impl Client {
     /// group; see [`Self::group`].
     pub async fn contact(&self, book: &str, uid: &str) -> Result<Contact, Error> {
         let item = self.contact_item(book, uid).await?;
-        Ok(contact_from(&person(&item, book, uid)?))
+        let card = person(&item, book, uid)?;
+        Ok(contact_from(&card, &extras(&item, uid)))
     }
 
     /// Creates a contact in `book`, as a file of its own, and returns its new
     /// UID.
     pub async fn create_contact(&self, book: &str, contact: &Contact) -> Result<String, Error> {
         let mut new = pim::Contact::draft(book);
-        let blank = contact_from(&new);
+        let blank = contact_from(&new, &CardExtras::default());
         apply_contact(&mut new, &blank, contact);
         let text = vcard::to_vcard(&new);
+        let text = syzygy_format::patch_card(&text, &new.uid, &card_extras(contact))
+            .map_err(|error| refused(error, book, &new.uid))?;
         self.put_contact_item(book, &new.uid, &text, None).await?;
         Ok(new.uid)
     }
@@ -40,7 +45,7 @@ impl Client {
         retry!(async {
             let item = self.contact_item(book, uid).await?;
             let mut card = person(&item, book, uid)?;
-            let before = contact_from(&card);
+            let before = contact_from(&card, &extras(&item, uid));
             let mut after = before.clone();
             edit(&mut after);
             if after == before {
@@ -48,6 +53,10 @@ impl Client {
             }
             apply_contact(&mut card, &before, &after);
             let text = vcard::patch_vcard(&item.text, &card).ok_or_else(|| no_card(book, uid))?;
+            // What cosmic-pim doesn't model goes on after, onto the lines it
+            // left alone.
+            let text = syzygy_format::patch_card(&text, uid, &card_extras(&after))
+                .map_err(|error| refused(error, book, uid))?;
             self.put_contact_item(book, uid, &text, Some(&item.revision))
                 .await?;
             Ok(())
@@ -230,6 +239,18 @@ fn group_card(item: &Item, book: &str, uid: &str) -> Result<pim::Contact, Error>
         )));
     }
     Ok(card)
+}
+
+/// What the card `uid` carries beyond cosmic-pim's model.
+fn extras(item: &Item, uid: &str) -> CardExtras {
+    syzygy_format::read_card(&item.text, uid).unwrap_or_default()
+}
+
+fn refused(error: PatchError, book: &str, uid: &str) -> Error {
+    match error {
+        PatchError::NoCard => no_card(book, uid),
+        PatchError::Invalid(why) => Error::InvalidArgument(why),
+    }
 }
 
 fn no_card(book: &str, uid: &str) -> Error {

@@ -14,8 +14,9 @@ use common::fixtures::{day, fixtures, instant, utc};
 use common::{ANNOUNCED_WITHIN, QUIET_FOR};
 use futures_util::StreamExt;
 use syzygy_client::{
-    Birthday, Client, CollectionKind, Contact, Error, Event, Freq, Group, Labeled, Live,
-    Occurrence, Photo, Recurrence, Repeat, Scope, Time, Todo, TodoStatus, Tz, Until,
+    Birthday, Client, CollectionKind, Conference, Contact, Error, Event, EventStatus, Freq, Group,
+    Labeled, Live, Occurrence, Photo, Privacy, Profile, Recurrence, Repeat, Scope, Time, Todo,
+    TodoStatus, Tz, Until,
 };
 
 const WEEKLY: &str = "weekly@example.com";
@@ -229,6 +230,168 @@ async fn a_contact_edit_keeps_what_it_did_not_touch() {
     }
 }
 
+/// A profile's fields, without where it was read from.
+fn fields(profiles: &[Profile]) -> Vec<(Option<&str>, Option<&str>, Option<&str>)> {
+    profiles
+        .iter()
+        .map(|p| {
+            (
+                p.service.as_deref(),
+                p.username.as_deref(),
+                p.uri.as_deref(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn socials_chats_and_an_anniversary_are_created_read_and_edited() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+
+    let mut ada = Contact::new("Ada Lovelace");
+    ada.socials = vec![
+        Profile::social("Discord", "ada_l"),
+        Profile::social("Instagram", "ada").with_link("https://www.instagram.com/ada"),
+    ];
+    ada.chats = vec![Profile::chat("Matrix", "matrix:u/ada:example.org")];
+    ada.anniversary = Some(Birthday::MonthDay { month: 7, day: 8 });
+    let uid = client.create_contact("personal", &ada).await.unwrap();
+
+    let read = client.contact("personal", &uid).await.unwrap();
+    assert_eq!(fields(&read.socials), fields(&ada.socials));
+    assert_eq!(fields(&read.chats), fields(&ada.chats));
+    assert_eq!(read.anniversary, ada.anniversary);
+    assert_eq!(
+        read.socials[1].link().as_deref(),
+        Some("https://www.instagram.com/ada")
+    );
+    let text = client.contact_item("personal", &uid).await.unwrap().text;
+    for line in [
+        "SOCIALPROFILE;SERVICE-TYPE=Discord;VALUE=text:ada_l\r\n",
+        "IMPP;SERVICE-TYPE=Matrix:matrix:u/ada:example.org\r\n",
+        "ANNIVERSARY:--0708\r\n",
+    ] {
+        assert!(text.contains(line), "{line:?} missing from {text}");
+    }
+
+    client
+        .edit_contact("personal", &uid, |contact| {
+            contact.socials.remove(0);
+            contact.socials[0].username = Some("countess".into());
+            contact.chats.push(Profile::social("Signal", "ada.01"));
+            contact.anniversary = None;
+        })
+        .await
+        .unwrap();
+    let edited = client.contact("personal", &uid).await.unwrap();
+    assert_eq!(
+        fields(&edited.socials),
+        [(
+            Some("Instagram"),
+            Some("countess"),
+            Some("https://www.instagram.com/ada")
+        )]
+    );
+    assert_eq!(
+        fields(&edited.chats),
+        [
+            (Some("Matrix"), None, Some("matrix:u/ada:example.org")),
+            (Some("Signal"), Some("ada.01"), None),
+        ]
+    );
+    assert_eq!(edited.anniversary, None);
+
+    // Neither a link nor a service: refused, and nothing written.
+    let before = client.contact_item("personal", &uid).await.unwrap();
+    let refused = client
+        .edit_contact("personal", &uid, |contact| {
+            contact
+                .socials
+                .push(Profile::default().with_username("ada"));
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(Error::InvalidArgument(_))),
+        "{refused:?}"
+    );
+    assert_eq!(client.contact_item("personal", &uid).await.unwrap(), before);
+}
+
+/// A card from an iPhone: its accounts in Apple's spelling, chat accounts
+/// labelled in groups, the anniversary a labelled date.
+const APPLE: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:apple@example.com\r\n\
+    N:Hopper;Grace;;;\r\nFN:Grace Hopper\r\n\
+    X-SOCIALPROFILE;type=twitter;x-user=grace:http://twitter.com/grace\r\n\
+    item1.IMPP;X-SERVICE-TYPE=Skype;type=pref:skype:grace\r\n\
+    item1.X-ABLabel:Skype\r\n\
+    item2.X-ABDATE;type=pref:1930-06-15\r\n\
+    item2.X-ABLabel:_$!<Anniversary>!$_\r\n\
+    END:VCARD\r\n";
+
+#[tokio::test]
+async fn an_apple_card_keeps_its_spelling_and_labels() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let uid = "apple@example.com";
+    client
+        .put_contact_item("personal", uid, APPLE, None)
+        .await
+        .unwrap();
+
+    let grace = client.contact("personal", uid).await.unwrap();
+    assert_eq!(
+        fields(&grace.socials),
+        [(
+            Some("twitter"),
+            Some("grace"),
+            Some("http://twitter.com/grace")
+        )]
+    );
+    assert_eq!(
+        fields(&grace.chats),
+        [(Some("Skype"), None, Some("skype:grace"))]
+    );
+    assert_eq!(
+        grace.anniversary,
+        Some(Birthday::Date(
+            NaiveDate::from_ymd_opt(1930, 6, 15).unwrap()
+        ))
+    );
+
+    client
+        .edit_contact("personal", uid, |contact| {
+            contact.chats[0].uri = Some("skype:amazing.grace".into());
+            contact
+                .socials
+                .push(Profile::social("Mastodon", "@grace@example.social"));
+            contact.anniversary = Some(Birthday::Date(
+                NaiveDate::from_ymd_opt(1930, 6, 16).unwrap(),
+            ));
+        })
+        .await
+        .unwrap();
+
+    // Unfolded, to look for whole lines.
+    let text = stored(&harness, "contacts/personal/apple@example.com.vcf").replace("\r\n ", "");
+    for kept in [
+        "VERSION:3.0\r\n",
+        "X-SOCIALPROFILE;type=twitter;x-user=grace:http://twitter.com/grace\r\n",
+        "item1.IMPP;X-SERVICE-TYPE=Skype;type=pref:skype:amazing.grace\r\n",
+        "item1.X-ABLabel:Skype\r\n",
+        "item2.X-ABDATE;type=pref:1930-06-16\r\n",
+        "item2.X-ABLabel:_$!<Anniversary>!$_\r\n",
+        "X-SOCIALPROFILE;TYPE=Mastodon;X-USER=@grace@example.social:x-apple:@grace@example.social\r\n",
+    ] {
+        assert!(text.contains(kept), "{kept:?} missing from {text}");
+    }
+    let mastodon = client.contact("personal", uid).await.unwrap().socials[1].clone();
+    assert_eq!(
+        mastodon.link().as_deref(),
+        Some("https://example.social/@grace")
+    );
+}
+
 #[tokio::test]
 async fn groups_are_read_created_and_edited() {
     let harness = fixtures().await;
@@ -376,6 +539,121 @@ async fn an_event_is_created_read_edited_and_removed() {
         client.event("personal", &uid).await,
         Err(Error::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn an_events_status_privacy_and_call_are_created_read_and_edited() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+
+    let mut call = Event::new(
+        "Design review",
+        berlin("2026-10-08 10:00"),
+        berlin("2026-10-08 11:00"),
+    );
+    call.status = Some(EventStatus::Tentative);
+    call.busy = false;
+    call.privacy = Some(Privacy::Private);
+    call.categories = vec!["work".into(), "design, ux".into()];
+    call.url = Some("https://example.org/review".into());
+    call.color = Some("turquoise".into());
+    call.conferences =
+        vec![Conference::video("https://meet.jit.si/review").with_label("Join the call")];
+    let uid = client.create_event("personal", &call).await.unwrap();
+
+    let read = client.event("personal", &uid).await.unwrap();
+    assert_eq!(read.status, call.status);
+    assert!(!read.busy);
+    assert_eq!(read.privacy, call.privacy);
+    assert_eq!(read.categories, call.categories);
+    assert_eq!(read.url, call.url);
+    assert_eq!(read.color, call.color);
+    assert_eq!(read.conferences.len(), 1);
+    assert_eq!(read.conferences[0].uri, "https://meet.jit.si/review");
+    assert_eq!(read.conferences[0].label.as_deref(), Some("Join the call"));
+    assert_eq!(read.conferences[0].features, ["audio", "video"]);
+    let text = client.calendar_item("personal", &uid).await.unwrap().text;
+    assert!(
+        text.replace("\r\n ", "").contains(
+            "CONFERENCE;VALUE=URI;FEATURE=AUDIO,VIDEO;LABEL=Join the call:https://meet.jit.si/review\r\n"
+        ),
+        "{text}"
+    );
+
+    client
+        .edit_event("personal", &uid, |event| {
+            event.status = Some(EventStatus::Cancelled);
+            event.busy = true;
+            event.privacy = None;
+            event.conferences.clear();
+        })
+        .await
+        .unwrap();
+    let edited = client.event("personal", &uid).await.unwrap();
+    assert_eq!(edited.status, Some(EventStatus::Cancelled));
+    assert!(edited.busy);
+    assert_eq!(edited.privacy, None);
+    assert!(edited.conferences.is_empty());
+    assert_eq!(edited.categories, call.categories);
+    assert_eq!(edited.summary, "Design review");
+}
+
+/// The extras follow an edit's scope like any other field: one instance
+/// alone, the instances from one on, or the series.
+#[tokio::test]
+async fn an_events_extras_follow_the_scope_of_an_edit() {
+    let harness = fixtures().await;
+    let client = &harness.client;
+    let occurrences = weekly(client).await;
+
+    client
+        .edit_occurrence(&occurrences[2], Scope::This, |event| {
+            event.status = Some(EventStatus::Cancelled);
+        })
+        .await
+        .unwrap();
+    client
+        .edit_occurrence(&occurrences[0], Scope::All, |event| {
+            event.conferences = vec![Conference::video("https://meet.jit.si/weekly")];
+        })
+        .await
+        .unwrap();
+
+    let at = |o: &Occurrence| {
+        let client = client.clone();
+        let o = o.clone();
+        async move { client.event_at(&o).await.unwrap() }
+    };
+    let after = weekly(client).await;
+    assert_eq!(starts(&after), starts(&occurrences));
+    let events = [
+        at(&after[0]).await,
+        at(&after[1]).await,
+        at(&after[2]).await,
+        at(&after[3]).await,
+    ];
+    let status: Vec<_> = events.iter().map(|e| e.status.clone()).collect();
+    assert_eq!(
+        status,
+        [None, None, Some(EventStatus::Cancelled), None],
+        "only the third instance is cancelled"
+    );
+    let calls: Vec<usize> = events.iter().map(|e| e.conferences.len()).collect();
+    // The series has the call; the instances edited alone keep their own
+    // components, which were made before it.
+    assert_eq!(calls, [1, 0, 0, 1]);
+
+    client
+        .edit_occurrence(&after[3], Scope::ThisAndFollowing, |event| {
+            event.categories = vec!["retro".into()];
+        })
+        .await
+        .unwrap();
+    let split = weekly(client).await;
+    assert_ne!(split[3].uid, WEEKLY);
+    assert_eq!(at(&split[3]).await.categories, ["retro"]);
+    assert!(at(&split[0]).await.categories.is_empty());
+    assert_eq!(at(&split[3]).await.conferences.len(), 1);
 }
 
 /// Renaming a series keeps the VTIMEZONE, the vendor lines, the other

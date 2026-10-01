@@ -14,9 +14,12 @@
 use chrono::{DateTime, NaiveDateTime};
 use cosmic_pim_core::model as pim;
 
+use syzygy_format::{CardExtras, Day, EventExtras};
+
 use super::types::{
-    Address, AddressSource, Attendee, AttendeeSource, Birthday, Contact, Event, Freq, Labeled,
-    LabeledSource, Name, Participation, Recurrence, Repeat, Time, Todo, TodoStatus, Until,
+    Address, AddressSource, Attendee, AttendeeSource, Birthday, Conference, Contact, Event,
+    EventStatus, Freq, Labeled, LabeledSource, Name, Participation, Privacy, Profile, Recurrence,
+    Repeat, Time, Todo, TodoStatus, Until,
 };
 
 pub(crate) fn time_from(time: pim::EventTime) -> Time {
@@ -162,7 +165,34 @@ fn attendee_to(attendee: &Attendee) -> pim::Attendee {
 /// `event` as its own type. `repeat` is the series' rule, which an override
 /// doesn't carry itself.
 pub(crate) fn event_from(event: &pim::Event, repeat: Repeat) -> Event {
+    let extras = syzygy_format::read_event(&event.other);
     Event {
+        status: extras.status.map(|status| match status.as_str() {
+            "TENTATIVE" => EventStatus::Tentative,
+            "CONFIRMED" => EventStatus::Confirmed,
+            "CANCELLED" => EventStatus::Cancelled,
+            _ => EventStatus::Other(status),
+        }),
+        busy: !extras.transparent,
+        privacy: extras.class.map(|class| match class.as_str() {
+            "PUBLIC" => Privacy::Public,
+            "PRIVATE" => Privacy::Private,
+            "CONFIDENTIAL" => Privacy::Confidential,
+            _ => Privacy::Other(class),
+        }),
+        categories: extras.categories,
+        url: extras.url,
+        color: extras.color,
+        conferences: extras
+            .conferences
+            .into_iter()
+            .map(|conference| Conference {
+                uri: conference.uri,
+                label: conference.label,
+                features: conference.features,
+                source: conference.source,
+            })
+            .collect(),
         summary: event.summary.clone(),
         description: event.description.clone(),
         location: event.location.clone(),
@@ -213,6 +243,40 @@ pub(crate) fn apply_event(target: &mut pim::Event, before: &Event, after: &Event
     }
     if before.organizer != after.organizer {
         target.organizer = after.organizer.as_ref().map(attendee_to);
+    }
+}
+
+/// What `event` carries beyond cosmic-pim's model, as syzygy-format writes
+/// it. Applied by patching the event's component once cosmic-pim has
+/// written it, since a patch of an existing event leaves these lines alone.
+pub(crate) fn event_extras(event: &Event) -> EventExtras {
+    EventExtras {
+        status: event.status.as_ref().map(|status| match status {
+            EventStatus::Tentative => "TENTATIVE".to_owned(),
+            EventStatus::Confirmed => "CONFIRMED".to_owned(),
+            EventStatus::Cancelled => "CANCELLED".to_owned(),
+            EventStatus::Other(other) => other.to_ascii_uppercase(),
+        }),
+        transparent: !event.busy,
+        class: event.privacy.as_ref().map(|privacy| match privacy {
+            Privacy::Public => "PUBLIC".to_owned(),
+            Privacy::Private => "PRIVATE".to_owned(),
+            Privacy::Confidential => "CONFIDENTIAL".to_owned(),
+            Privacy::Other(other) => other.to_ascii_uppercase(),
+        }),
+        categories: event.categories.clone(),
+        url: event.url.clone(),
+        color: event.color.clone(),
+        conferences: event
+            .conferences
+            .iter()
+            .map(|conference| syzygy_format::Conference {
+                uri: conference.uri.clone(),
+                label: conference.label.clone(),
+                features: conference.features.clone(),
+                source: conference.source.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -378,8 +442,45 @@ fn address_to(address: &Address) -> pim::Address {
     }
 }
 
-pub(crate) fn contact_from(contact: &pim::Contact) -> Contact {
+fn profile_from(profile: &syzygy_format::Profile) -> Profile {
+    Profile {
+        service: profile.service.clone(),
+        username: profile.username.clone(),
+        uri: profile.uri.clone(),
+        source: profile.source.clone(),
+    }
+}
+
+fn profile_to(profile: &Profile) -> syzygy_format::Profile {
+    syzygy_format::Profile {
+        service: profile.service.clone(),
+        username: profile.username.clone(),
+        uri: profile.uri.clone(),
+        source: profile.source.clone(),
+    }
+}
+
+fn day_from(day: Day) -> Birthday {
+    match day {
+        Day::Date(date) => Birthday::Date(date),
+        Day::MonthDay(month, day) => Birthday::MonthDay { month, day },
+    }
+}
+
+fn day_to(day: Birthday) -> Day {
+    match day {
+        Birthday::Date(date) => Day::Date(date),
+        Birthday::MonthDay { month, day } => Day::MonthDay(month, day),
+    }
+}
+
+/// `contact` as its own type, with `extras`, what its card carries beyond
+/// cosmic-pim's model.
+pub(crate) fn contact_from(contact: &pim::Contact, extras: &CardExtras) -> Contact {
     Contact {
+        anniversary: extras.anniversary.map(day_from),
+        socials: extras.socials.iter().map(profile_from).collect(),
+        chats: extras.chats.iter().map(profile_from).collect(),
         display_name: contact.label(),
         name: Name {
             given: contact.name.given.clone(),
@@ -403,6 +504,16 @@ pub(crate) fn contact_from(contact: &pim::Contact) -> Contact {
                 .map(|(month, day)| Birthday::MonthDay { month, day })
         }),
         categories: contact.categories.clone(),
+    }
+}
+
+/// What `contact` carries beyond cosmic-pim's model, as syzygy-format
+/// writes it.
+pub(crate) fn card_extras(contact: &Contact) -> CardExtras {
+    CardExtras {
+        socials: contact.socials.iter().map(profile_to).collect(),
+        chats: contact.chats.iter().map(profile_to).collect(),
+        anniversary: contact.anniversary.map(day_to),
     }
 }
 
@@ -493,7 +604,7 @@ mod tests {
         assert_eq!(target, todo);
 
         let contact = vcard::parse_vcards(CARD, "friends", "").remove(0);
-        let own = contact_from(&contact);
+        let own = contact_from(&contact, &CardExtras::default());
         let mut target = contact.clone();
         apply_contact(&mut target, &own, &own.clone());
         assert_eq!(target, contact);
@@ -580,7 +691,7 @@ mod tests {
     #[test]
     fn a_contact_edit_keeps_parameters_groups_and_the_rest() {
         let contact = vcard::parse_vcards(CARD, "friends", "").remove(0);
-        let before = contact_from(&contact);
+        let before = contact_from(&contact, &CardExtras::default());
         assert_eq!(before.display_name, "Ada Lovelace");
         assert_eq!(
             before.birthday,

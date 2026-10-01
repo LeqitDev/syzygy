@@ -14,6 +14,9 @@ chrono-tz = { workspace = true, optional = true }
 # change here. The wire only carries the verbatim .ics and .vcf bytes.
 cosmic-pim-core = { workspace = true, optional = true }
 futures-util.workspace = true
+# What cosmic-pim keeps but doesn't model, read and written for the `model`
+# feature; private for the same reason.
+syzygy-format = { workspace = true, optional = true }
 syzygy-proto.workspace = true
 zbus.workspace = true
 
@@ -22,7 +25,7 @@ zbus.workspace = true
 tokio.workspace = true
 
 [features]
-model = ["dep:chrono-tz", "dep:cosmic-pim-core"]
+model = ["dep:chrono-tz", "dep:cosmic-pim-core", "dep:syzygy-format"]
 
 [[example]]
 name = "edit"

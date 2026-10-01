@@ -81,6 +81,22 @@ pub struct Event {
     pub attendees: Vec<Attendee>,
     /// Who called the meeting.
     pub organizer: Option<Attendee>,
+    /// Whether it is confirmed, tentative or cancelled, when the file says.
+    pub status: Option<EventStatus>,
+    /// Whether it makes its time busy, as free/busy lookups see it. An event
+    /// that leaves the time free, such as a reminder to call someone, is not.
+    pub busy: bool,
+    /// Who may see its details, when the file says.
+    pub privacy: Option<Privacy>,
+    /// Categories, in the file's order.
+    pub categories: Vec<String>,
+    /// A link about it.
+    pub url: Option<String>,
+    /// Its own colour, a CSS colour name such as `turquoise`, over its
+    /// calendar's.
+    pub color: Option<String>,
+    /// Where to join it: a video call, a phone bridge, a chat room.
+    pub conferences: Vec<Conference>,
 }
 
 impl Event {
@@ -97,6 +113,84 @@ impl Event {
             alarms: Vec::new(),
             attendees: Vec::new(),
             organizer: None,
+            status: None,
+            busy: true,
+            privacy: None,
+            categories: Vec::new(),
+            url: None,
+            color: None,
+            conferences: Vec::new(),
+        }
+    }
+}
+
+/// Whether an event takes place, RFC 5545's `STATUS`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EventStatus {
+    /// It may.
+    Tentative,
+    /// It does.
+    Confirmed,
+    /// It doesn't.
+    Cancelled,
+    /// Another value, as the file spells it.
+    Other(String),
+}
+
+/// Who may see an event's details, RFC 5545's `CLASS`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Privacy {
+    /// Anyone who can see the calendar.
+    Public,
+    /// Only its owner; others see the time as busy.
+    Private,
+    /// Others see that it exists and when, not what it is.
+    Confidential,
+    /// Another value, as the file spells it.
+    Other(String),
+}
+
+/// Somewhere to join an event, RFC 7986's `CONFERENCE`, or the Meet link
+/// Google writes as `X-GOOGLE-CONFERENCE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conference {
+    /// Its address: `https://meet.jit.si/…`, `tel:+1-555-0100`.
+    pub uri: String,
+    /// What to call it, such as "Join the call".
+    pub label: Option<String>,
+    /// What it offers, lowercased: `audio`, `video`, `chat`, `phone`,
+    /// `screen`, `moderator`, `feed`.
+    pub features: Vec<String>,
+    pub(crate) source: Option<syzygy_format::event::ConferenceSource>,
+}
+
+impl Conference {
+    /// A new place to join, with no label or features.
+    #[must_use]
+    pub fn new(uri: impl Into<String>) -> Self {
+        Self {
+            uri: uri.into(),
+            label: None,
+            features: Vec::new(),
+            source: None,
+        }
+    }
+
+    /// The same, with this label.
+    #[must_use]
+    pub fn with_label(self, label: impl Into<String>) -> Self {
+        Self {
+            label: Some(label.into()),
+            ..self
+        }
+    }
+
+    /// A video call at `uri`, which offers audio and video.
+    #[must_use]
+    pub fn video(uri: impl Into<String>) -> Self {
+        Self {
+            features: vec!["audio".to_owned(), "video".to_owned()],
+            ..Self::new(uri)
         }
     }
 }
@@ -314,8 +408,14 @@ pub struct Contact {
     pub note: Option<String>,
     /// Birthday.
     pub birthday: Option<Birthday>,
+    /// Wedding or other anniversary.
+    pub anniversary: Option<Birthday>,
     /// Categories.
     pub categories: Vec<String>,
+    /// Social profiles: Instagram, Mastodon, LinkedIn and so on.
+    pub socials: Vec<Profile>,
+    /// Chat accounts: Matrix, XMPP, Signal and so on.
+    pub chats: Vec<Profile>,
 }
 
 impl Contact {
@@ -390,6 +490,106 @@ impl Labeled {
     }
 }
 
+/// An account someone has somewhere: a social profile (vCard
+/// `SOCIALPROFILE`, RFC 9554) or a chat account (`IMPP`).
+///
+/// It needs a link, or a username and the service it is on. Entries read
+/// from a card keep its spelling, Apple's included; one labelled in a group
+/// (Apple's `item1.IMPP` with an `item1.X-ABLabel`) is changed in place when
+/// only its address changes. Read back, entries are in the card's order,
+/// with a new one after those written the same way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    /// The service, as the card names it: `Instagram`, `Mastodon`, `Matrix`.
+    pub service: Option<String>,
+    /// The username on it.
+    pub username: Option<String>,
+    /// The link to the profile, or for a chat account its address, such as
+    /// `xmpp:ada@example.org` or `matrix:u/ada:example.org`.
+    pub uri: Option<String>,
+    pub(crate) source: Option<syzygy_format::card::Source>,
+}
+
+impl Profile {
+    /// A username on a service, with no link.
+    #[must_use]
+    pub fn social(service: impl Into<String>, username: impl Into<String>) -> Self {
+        Self {
+            service: Some(service.into()),
+            username: Some(username.into()),
+            ..Self::default()
+        }
+    }
+
+    /// A chat account on a service, at its address.
+    #[must_use]
+    pub fn chat(service: impl Into<String>, uri: impl Into<String>) -> Self {
+        Self {
+            service: Some(service.into()),
+            uri: Some(uri.into()),
+            ..Self::default()
+        }
+    }
+
+    /// The same, with this link to the profile or address of the account.
+    #[must_use]
+    pub fn with_link(self, uri: impl Into<String>) -> Self {
+        Self {
+            uri: Some(uri.into()),
+            ..self
+        }
+    }
+
+    /// The same, with this username.
+    #[must_use]
+    pub fn with_username(self, username: impl Into<String>) -> Self {
+        Self {
+            username: Some(username.into()),
+            ..self
+        }
+    }
+
+    /// Where the profile is: its link, or for a well-known service one made
+    /// from the username. Discord isn't one: its links need the account's
+    /// number, not its name.
+    #[must_use]
+    pub fn link(&self) -> Option<String> {
+        if let Some(uri) = &self.uri {
+            return Some(uri.clone());
+        }
+        let username = self.username.as_deref()?.trim().trim_start_matches('@');
+        let safe = |name: &str| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        };
+        let service = self.service.as_deref()?.trim().to_lowercase();
+        if service == "mastodon" {
+            let (user, host) = username.split_once('@')?;
+            return (safe(user) && safe(host)).then(|| format!("https://{host}/@{user}"));
+        }
+        if !safe(username) {
+            return None;
+        }
+        let base = match service.as_str() {
+            "instagram" => "https://www.instagram.com/",
+            "x" | "twitter" => "https://x.com/",
+            "github" => "https://github.com/",
+            "linkedin" => "https://www.linkedin.com/in/",
+            "bluesky" | "bsky" => "https://bsky.app/profile/",
+            "threads" => "https://www.threads.com/@",
+            "tiktok" => "https://www.tiktok.com/@",
+            "youtube" => "https://www.youtube.com/@",
+            "reddit" => "https://www.reddit.com/user/",
+            "twitch" => "https://www.twitch.tv/",
+            "facebook" => "https://www.facebook.com/",
+            _ => return None,
+        };
+        Some(format!("{base}{username}"))
+    }
+}
+
 /// A postal address, vCard's `ADR`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Address {
@@ -418,7 +618,7 @@ pub(crate) struct AddressSource {
     pub params: Vec<String>,
 }
 
-/// A birthday, with or without the year.
+/// A birthday or an anniversary, with or without the year.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Birthday {
     /// A full date.

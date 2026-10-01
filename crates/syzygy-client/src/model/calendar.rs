@@ -7,7 +7,8 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use cosmic_pim_core::{ical, model as pim};
 
 use super::convert::{
-    apply_event, event_from, own_frame, series_repeat, time_from, time_to, touch_event,
+    apply_event, event_extras, event_from, own_frame, series_repeat, time_from, time_to,
+    touch_event,
 };
 use super::{Event, Repeat, Scope, Time, Tz};
 use crate::{Client, Error, Item, Occurrence};
@@ -45,6 +46,7 @@ impl Client {
         let blank = event_from(&new, Repeat::Never);
         apply_event(&mut new, &blank, event);
         let text = ical::to_ics(&new);
+        let text = with_extras(&text, calendar, &new.uid, None, &blank, event)?;
         self.put_calendar_item(calendar, &new.uid, &text, None)
             .await?;
         Ok(new.uid)
@@ -72,7 +74,7 @@ impl Client {
             if after == before {
                 return Ok(());
             }
-            let text = file.save_series(&item.text, &before, &after);
+            let text = file.save_series(&item.text, &before, &after)?;
             self.put_calendar_item(calendar, uid, &text, Some(&item.revision))
                 .await?;
             Ok(())
@@ -225,6 +227,14 @@ impl Client {
             instance.rrule = None;
             touch_event(&mut instance);
             let text = ical::upsert_vevent(&item.text, &instance);
+            let text = with_extras(
+                &text,
+                calendar,
+                uid,
+                instance.recurrence_id,
+                &before,
+                &after,
+            )?;
             self.put_calendar_item(calendar, uid, &text, Some(&item.revision))
                 .await?;
             Ok(())
@@ -253,7 +263,7 @@ impl Client {
             }
             let before = event_from(&file.master, repeat);
             let after = onto_series(&before, &view, &edited);
-            let text = file.save_series(&item.text, &before, &after);
+            let text = file.save_series(&item.text, &before, &after)?;
             self.put_calendar_item(calendar, uid, &text, Some(&item.revision))
                 .await?;
             Ok(())
@@ -279,7 +289,14 @@ fn onto_series(series: &Event, view: &Event, edited: &Event) -> Event {
         repeat,
         alarms,
         attendees,
-        organizer
+        organizer,
+        status,
+        busy,
+        privacy,
+        categories,
+        url,
+        color,
+        conferences
     );
     if view.start != edited.start {
         after.start = shifted(series.start, view.start, edited.start);
@@ -288,6 +305,27 @@ fn onto_series(series: &Event, view: &Event, edited: &Event) -> Event {
         after.end = shifted(series.end, view.end, edited.end);
     }
     after
+}
+
+/// `text` with the extras of the component `uid` at `recurrence_id` changed
+/// from `before`'s to `after`'s. cosmic-pim's patch of an event leaves those
+/// lines alone, so they go on after it.
+fn with_extras(
+    text: &str,
+    calendar: &str,
+    uid: &str,
+    recurrence_id: Option<pim::EventTime>,
+    before: &Event,
+    after: &Event,
+) -> Result<String, Error> {
+    syzygy_format::patch_event(
+        text,
+        uid,
+        recurrence_id,
+        &event_extras(before),
+        &event_extras(after),
+    )
+    .ok_or_else(|| Error::NotFound(format!("no event {uid} in {calendar}")))
 }
 
 /// `time` moved as `from` moved to `to`, on the wall clock, and made the kind
@@ -365,7 +403,7 @@ impl File {
     /// its new RECURRENCE-ID, so every old one goes before any moved one is
     /// written, or a shift by one interval would land on its neighbour.
     /// A series made one-off loses both, which no longer name anything.
-    fn save_series(&self, text: &str, before: &Event, after: &Event) -> String {
+    fn save_series(&self, text: &str, before: &Event, after: &Event) -> Result<String, Error> {
         let mut series = self.master.clone();
         apply_event(&mut series, before, after);
         touch_event(&mut series);
@@ -382,8 +420,9 @@ impl File {
             }
         }
         let mut text = ical::upsert_vevent(text, &series);
+        text = with_extras(&text, &self.calendar, &self.uid, None, before, after)?;
         if !(stopped || moved) || self.overrides.is_empty() {
-            return text;
+            return Ok(text);
         }
 
         for over in &self.overrides {
@@ -394,7 +433,7 @@ impl File {
             }
         }
         if stopped {
-            return text;
+            return Ok(text);
         }
         for over in &self.overrides {
             let Some(old) = over.recurrence_id else {
@@ -409,6 +448,6 @@ impl File {
             }
             text = ical::upsert_vevent(&text, &moved);
         }
-        text
+        Ok(text)
     }
 }
