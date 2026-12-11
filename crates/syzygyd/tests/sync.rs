@@ -513,7 +513,7 @@ async fn sync_is_left_to_slates_daemon_while_it_runs() {
         .await
         .unwrap();
     slate
-        .request_name_with_flags(SLATE, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(SLATE, RequestNameFlags::DO_NOT_QUEUE)
         .await
         .unwrap();
 

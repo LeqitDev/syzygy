@@ -86,7 +86,6 @@ impl PrivateBus {
 
     pub async fn connect(&self) -> Connection {
         zbus::connection::Builder::address(self.address.as_str())
-            .unwrap()
             .build()
             .await
             .unwrap()
@@ -189,7 +188,7 @@ impl Harness {
         let server = bus.connect().await;
         let service = syzygyd::serve(&server, data.options()).await.unwrap();
         server
-            .request_name_with_flags(BUS_NAME, RequestNameFlags::DoNotQueue.into())
+            .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
             .await
             .unwrap();
         let client = Client::with_connection(bus.connect().await).await.unwrap();

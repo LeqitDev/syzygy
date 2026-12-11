@@ -90,7 +90,7 @@ pub const ERROR_PREFIX: &str = "io.github.leqitdev.Syzygy.Error";
 mod tests {
     use zbus::names::{BusName, InterfaceName};
     use zbus::proxy::Defaults;
-    use zbus::zvariant::ObjectPath;
+    use zbus::ObjectPath;
 
     use super::*;
 

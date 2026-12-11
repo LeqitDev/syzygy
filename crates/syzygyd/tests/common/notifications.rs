@@ -15,7 +15,7 @@ use std::time::Duration;
 use zbus::Connection;
 use zbus::fdo::RequestNameFlags;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use super::PrivateBus;
 
@@ -48,7 +48,7 @@ impl Server {
         summary: String,
         body: String,
         actions: Vec<String>,
-        _hints: HashMap<String, OwnedValue>,
+        _hints: HashMap<String, OwnedVariant>,
         _expire_timeout: i32,
     ) -> u32 {
         let id = self.0.next.fetch_add(1, Ordering::SeqCst) + 1;
@@ -94,7 +94,7 @@ impl Notifications {
         connection
             .request_name_with_flags(
                 "org.freedesktop.Notifications",
-                RequestNameFlags::DoNotQueue.into(),
+                RequestNameFlags::DO_NOT_QUEUE,
             )
             .await
             .unwrap();

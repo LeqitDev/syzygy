@@ -3,7 +3,9 @@ name = "syzygy-client"
 description = "Typed async client for syzygy, the shared calendar, task and contact service for COSMIC"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# Lower than the workspace's, so apps on an older toolchain (cosmic-settings)
+# can depend on it. The `model` feature still needs cosmic-pim's 1.98.1.
+rust-version = "1.95"
 license = "MPL-2.0"
 
 [dependencies]

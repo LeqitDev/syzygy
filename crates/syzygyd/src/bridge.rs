@@ -34,7 +34,7 @@ use futures_util::{Stream, StreamExt};
 use syzygy_proto::Error;
 use tokio::sync::watch;
 use zbus::Connection;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::sync::Syncer;
 use crate::worker::Handle;
@@ -56,7 +56,7 @@ pub fn is_linked(id: &str) -> bool {
 mod proxies {
     #![allow(missing_docs)]
 
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::OwnedObjectPath;
 
     #[zbus::proxy(
         interface = "dev.edfloreshz.Accounts.Manager",
@@ -271,7 +271,7 @@ impl Bridge {
     /// The account at `path`, if it should be linked.
     async fn remote(&self, path: OwnedObjectPath) -> zbus::Result<Option<Remote>> {
         let account = AccountProxy::builder(&self.connection)
-            .path(path.clone())?
+            .path(path.clone())
             .build()
             .await?;
         let services: Vec<String> = account
@@ -297,14 +297,14 @@ impl Bridge {
 
         let url = if calendar {
             CalendarProxy::builder(&self.connection)
-                .path(path.clone())?
+                .path(path.clone())
                 .build()
                 .await?
                 .uri()
                 .await?
         } else {
             ContactsProxy::builder(&self.connection)
-                .path(path.clone())?
+                .path(path.clone())
                 .build()
                 .await?
                 .uri()
@@ -422,7 +422,7 @@ impl Bridge {
     /// for the user to answer its consent prompt.
     async fn token(&self, remote: &Remote) -> Result<OAuthCredential, Error> {
         let credentials = CredentialsProxy::builder(&self.connection)
-            .path(remote.path.clone())?
+            .path(remote.path.clone())
             .build()
             .await?;
         let (access_token, expiry) = credentials.get_access_token(remote.service).await?;

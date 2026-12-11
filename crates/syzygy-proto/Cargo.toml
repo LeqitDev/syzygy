@@ -3,13 +3,14 @@ name = "syzygy-proto"
 description = "syzygy's D-Bus contract: bus and interface names, wire types, errors and proxies"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# Lower than the workspace's, so apps on an older toolchain (cosmic-settings)
+# can depend on it.
+rust-version = "1.95"
 license = "MPL-2.0"
 
 [dependencies]
 serde.workspace = true
 zbus.workspace = true
-zvariant.workspace = true
 
 [lints]
 workspace = true

@@ -36,7 +36,7 @@ use syzygy_proto::{Error, ItemKind, OBJECT_PATH, Reminder};
 use tokio::sync::{Notify, watch};
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use crate::wire;
 use crate::worker::{Handle, State};
@@ -76,7 +76,7 @@ trait Notifications {
         summary: &str,
         body: &str,
         actions: &[&str],
-        hints: HashMap<&str, Value<'_>>,
+        hints: HashMap<&str, Variant<'_>>,
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
 
@@ -393,7 +393,7 @@ impl Reminders {
                 summary,
                 &describe(reminder),
                 &["default", "Open", "snooze", "Snooze"],
-                HashMap::from([("urgency", Value::U8(1))]),
+                HashMap::from([("urgency", Variant::U8(1))]),
                 // Stays until someone deals with it.
                 0,
             )
@@ -718,7 +718,7 @@ async fn show_missed(notifications: Option<&NotificationsProxy<'_>>, missed: &[R
             &summary,
             &lines.join("\n"),
             &[],
-            HashMap::from([("urgency", Value::U8(1))]),
+            HashMap::from([("urgency", Variant::U8(1))]),
             0,
         )
         .await;

@@ -247,7 +247,7 @@ async fn reminders_are_left_to_slate_while_it_runs() {
 
     let slate = setup.harness.connect().await;
     slate
-        .request_name_with_flags("com.magnetaros.Slate", RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags("com.magnetaros.Slate", RequestNameFlags::DO_NOT_QUEUE)
         .await
         .unwrap();
     let deadline = tokio::time::Instant::now() + StdDuration::from_secs(5);

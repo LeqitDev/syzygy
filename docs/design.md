@@ -78,7 +78,7 @@ COSMIC is the only target desktop.
      no serde.
    - The revision is a BLAKE3 hash of the file's bytes, 16 hex characters, stable across
      daemon restarts. A write hands it back to say which version it edits.
-6. **Runtime:** tokio and zbus 5.
+6. **Runtime:** tokio and zbus 6.
    - cosmic-pim is blocking throughout, and its calendar `Store` holds one SQLite
      connection, so only one thread can use it at a time. A single **store worker**
      thread owns the stores and takes commands over a channel.

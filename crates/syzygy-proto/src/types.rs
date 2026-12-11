@@ -5,13 +5,13 @@
 //! of its fields in order, and each enum is a string.
 
 use serde::{Deserialize, Serialize};
-use zvariant::Type;
+use zbus::Type;
 
 /// What a collection holds.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
 )]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 #[serde(rename_all = "kebab-case")]
 pub enum CollectionKind {
     /// Events, tasks, or both, as cosmic-pim keeps them under
@@ -25,7 +25,7 @@ pub enum CollectionKind {
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
 )]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 #[serde(rename_all = "kebab-case")]
 pub enum ItemKind {
     /// A VEVENT, with any overrides of its instances. `"event"` on the wire.
@@ -94,7 +94,7 @@ pub struct Occurrence {
 
 /// A task's status, as RFC 5545 names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 #[serde(rename_all = "kebab-case")]
 pub enum TodoStatus {
     /// `"needs-action"`: not started. Also what a task without a status is.
@@ -160,7 +160,7 @@ pub struct ContactSummary {
 
 /// What a date in an address book marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 #[serde(rename_all = "kebab-case")]
 pub enum DateKind {
     /// `"birthday"`: vCard `BDAY`.
@@ -200,7 +200,7 @@ pub struct Item {
 
 /// How an account signs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 #[serde(rename_all = "kebab-case")]
 pub enum AuthKind {
     /// `"password"`: a password, usually an app password.
@@ -285,7 +285,7 @@ pub struct AccountStatus {
 
 /// Which two changes collided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-#[zvariant(signature = "s")]
+#[zbus(signature = "s")]
 #[serde(rename_all = "kebab-case")]
 pub enum ConflictKind {
     /// `"both-edited"`: both sides changed it. Taking the remote side writes

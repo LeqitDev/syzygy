@@ -56,9 +56,7 @@ async fn the_published_interfaces_are_the_served_ones() {
     let connection = harness.connect().await;
     let introspectable = zbus::fdo::IntrospectableProxy::builder(&connection)
         .destination(BUS_NAME)
-        .unwrap()
         .path(OBJECT_PATH)
-        .unwrap()
         .build()
         .await
         .unwrap();

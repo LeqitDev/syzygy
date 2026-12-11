@@ -44,13 +44,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         index = %options.index.display(),
         "opening"
     );
-    let connection = zbus::connection::Builder::session()?.build().await?;
+    let connection = zbus::connection::Builder::session().build().await?;
     let mut service = syzygyd::serve(&connection, options).await?;
 
     // Claimed only once everything is exported, and never queued behind
     // another owner: two daemons would both write the same files.
     match connection
-        .request_name_with_flags(BUS_NAME, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await?
     {
         RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => {}

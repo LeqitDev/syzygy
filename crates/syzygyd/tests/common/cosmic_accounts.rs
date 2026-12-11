@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use zbus::Connection;
 use zbus::fdo::RequestNameFlags;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath};
+use zbus::{ObjectPath, OwnedObjectPath};
 
 use super::PrivateBus;
 
@@ -206,7 +206,7 @@ impl CosmicAccounts {
         connection
             .request_name_with_flags(
                 "dev.edfloreshz.Accounts",
-                RequestNameFlags::DoNotQueue.into(),
+                RequestNameFlags::DO_NOT_QUEUE,
             )
             .await
             .unwrap();
